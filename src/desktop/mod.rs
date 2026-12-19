@@ -18,6 +18,10 @@ pub mod kwin;
 pub(crate) mod macos;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod wayland;
+#[cfg(all(target_os = "linux", feature = "wlr-input"))]
+pub(crate) mod wayland_input;
+#[cfg(all(target_os = "linux", feature = "wlr-input"))]
+pub(crate) mod wayland_monitor;
 #[cfg(target_os = "windows")]
 pub(crate) mod win32;
 #[path = "win32/plan.rs"]
@@ -67,7 +71,9 @@ pub fn platform_desktop() -> Result<Arc<dyn DesktopBackend>, DesktopError> {
             Outcome::Ready { control, .. } => {
                 match control.note {
                     Some(note) => tracing::info!("{note}"),
-                    None if control.backend == crate::session::Session::Wayland => {
+                    None if control.backend == crate::session::Session::Wayland
+                        && !cfg!(feature = "wlr-input") =>
+                    {
                         tracing::warn!(
                             "Wayland support is in development: screen capture works, \
                              but mouse and keyboard control are not available yet."
@@ -145,6 +151,10 @@ pub trait DesktopBackend: Send + Sync {
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
+    /// Name the window that following key input must reach (an id, title or app
+    /// id). Backends that can verify focus refuse to type while another window is
+    /// focused; the rest ignore it. `None` clears the pin.
+    fn set_input_target(&self, _target: Option<String>) {}
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +349,8 @@ pub enum InterventionSource {
     XInput2,
     Win32LowLevelHook,
     QuartzEventTap,
+    /// Read-only evdev watch of the physical keyboards and pointers (Wayland).
+    Evdev,
     Fake,
 }
 
@@ -376,6 +388,10 @@ pub enum DesktopError {
     StaleObservation(u64),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+    /// Typing or key input was refused because the window that would receive it
+    /// is not the one the action was planned against. Nothing was sent.
+    #[error("Refused, focus check failed: {0}")]
+    FocusMismatch(String),
     #[error("Desktop operation cancelled")]
     Cancelled,
     #[error("Desktop operation failed: {0}")]

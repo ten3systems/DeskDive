@@ -470,6 +470,8 @@ impl Work {
                     name @ ("open_url" | "launch_app" | "focus_window") => {
                         self.wait(native::launch(name, &target)).await?;
                         if name == "focus_window" {
+                            // Typing that follows must reach this window or be refused.
+                            self.desktop.set_input_target(Some(target.clone()));
                             predicate = Some(OsPredicate::WindowTitleContains(target));
                         }
                         let receipt = Receipt {

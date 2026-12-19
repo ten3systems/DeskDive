@@ -72,6 +72,7 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
         None
     }
     fn record(&self, _primitive: Primitive) {}
+    fn pin_target(&self, _target: Option<String>) {}
 }
 
 pub(super) async fn type_chars(
@@ -598,6 +599,10 @@ impl<D: Driver> DesktopBackend for D {
 
     fn capture_backend(&self) -> Option<&'static str> {
         Driver::capture_backend(self)
+    }
+
+    fn set_input_target(&self, target: Option<String>) {
+        Driver::pin_target(self, target)
     }
 }
 

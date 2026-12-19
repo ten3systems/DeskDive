@@ -1,8 +1,11 @@
-//! Optional, capture-only Wayland path. Compositors differ in how they expose
+//! Optional Wayland path: capture everywhere, input on wlroots-style compositors. Compositors differ in how they expose
 //! screenshots: wlroots compositors work with `grim`, while KDE Plasma's KWin
 //! serves native screenshots over `org.kde.KWin.ScreenShot2`. GNOME uses a
 //! session-scoped ScreenCast portal stream, also available as a KDE fallback.
-//! No global input capabilities are assumed in a Wayland session.
+//! Input is only assumed where `wlr-input` is built in and the compositor
+//! offers virtual pointer, virtual keyboard and foreign-toplevel; see
+//! `wayland_input` and `wayland_monitor`. Everywhere else the session stays
+//! capture-only and every input call is refused.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -32,6 +35,24 @@ struct WaylandMonitor {
 pub struct WaylandDesktop {
     core: Arc<DesktopCore>,
     capture: Arc<Mutex<CaptureSession>>,
+    #[cfg(feature = "wlr-input")]
+    input: Option<Arc<super::wayland_input::WlrInput>>,
+}
+
+/// Why native input is on or off, for `deskdive doctor`.
+#[cfg(feature = "wlr-input")]
+pub fn input_status() -> Result<&'static str, String> {
+    super::wayland_monitor::probe()?;
+    futures::executor::block_on(super::wayland_input::WlrInput::connect())
+        .map_err(|e| e.to_string())?;
+    Ok(
+        "wlr virtual pointer + virtual keyboard + foreign-toplevel focus check; physical input watched via evdev",
+    )
+}
+
+#[cfg(not(feature = "wlr-input"))]
+pub fn input_status() -> Result<&'static str, String> {
+    Err("this build has no native Wayland input. Rebuild with --features wlr-input (wlroots compositors: Hyprland, niri, Sway)".into())
 }
 
 enum CaptureSession {
@@ -1330,7 +1351,26 @@ impl WaylandDesktop {
         Ok(Self {
             core: Arc::default(),
             capture: Arc::new(Mutex::new(session)),
+            #[cfg(feature = "wlr-input")]
+            input: Self::connect_input(),
         })
+    }
+
+    /// Input needs the compositor protocols AND the physical-input watch.
+    /// Missing either leaves the session capture-only; it never injects unwatched.
+    #[cfg(feature = "wlr-input")]
+    fn connect_input() -> Option<Arc<super::wayland_input::WlrInput>> {
+        if let Err(reason) = super::wayland_monitor::probe() {
+            tracing::warn!("Wayland input disabled: {reason}");
+            return None;
+        }
+        match futures::executor::block_on(super::wayland_input::WlrInput::connect()) {
+            Ok(input) => Some(Arc::new(input)),
+            Err(error) => {
+                tracing::info!("Wayland input unavailable: {error}");
+                None
+            }
+        }
     }
 
     fn new_grim() -> Result<CaptureSession, DesktopError> {
@@ -1467,32 +1507,104 @@ impl Driver for WaylandDesktop {
     }
 
     fn active_window(&self) -> Result<Option<WindowInfo>, DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return Ok(input.observe_focus().unwrap_or_else(|error| {
+                tracing::warn!("focused window unknown: {error}");
+                None
+            }));
+        }
         Ok(None)
     }
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return Ok(input.pointer());
+        }
         Ok(None)
     }
-    fn move_to(&self, _: i32, _: i32) -> Result<(), DesktopError> {
+    fn move_to(&self, x: i32, y: i32) -> Result<(), DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return input.move_to(x, y, &self.monitors()?);
+        }
+        let _ = (x, y);
         Err(unavailable())
     }
-    fn button(&self, _: MouseButton, _: bool) -> Result<(), DesktopError> {
+    fn button(&self, button: MouseButton, pressed: bool) -> Result<(), DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            if pressed {
+                // A click moves focus on purpose; the pin named an earlier target.
+                input.pin_target(None);
+            }
+            return input.button(button, pressed);
+        }
+        let _ = (button, pressed);
         Err(unavailable())
     }
-    fn wheel(&self, _: i32) -> Result<(), DesktopError> {
+    fn wheel(&self, delta: i32) -> Result<(), DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return input.wheel(delta);
+        }
+        let _ = delta;
         Err(unavailable())
     }
-    fn key(&self, _: &str, _: bool) -> Result<(), DesktopError> {
+    fn before_key(&self, key: &str, pressed: bool) -> Result<(), DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return input.before_key(pressed);
+        }
+        let _ = (key, pressed);
+        Ok(())
+    }
+    fn key(&self, key: &str, pressed: bool) -> Result<(), DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return input.key(key, pressed);
+        }
+        let _ = (key, pressed);
         Err(unavailable())
     }
-    async fn type_text(&self, _: &str) -> Result<(), DesktopError> {
+    async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            return input.type_text(text).await;
+        }
+        let _ = text;
         Err(unavailable())
     }
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
+        #[cfg(feature = "wlr-input")]
+        if self.input.is_some() {
+            return super::wayland_monitor::subscribe();
+        }
         // No physical input monitoring is claimed, so there is nothing to report.
         // An error here would end the whole session, including observation.
         Box::pin(futures::stream::pending())
     }
+    fn pin_target(&self, target: Option<String>) {
+        #[cfg(feature = "wlr-input")]
+        if let Some(input) = &self.input {
+            input.pin_target(target);
+        }
+        let _ = target;
+    }
     fn caps(&self) -> Capabilities {
+        #[cfg(feature = "wlr-input")]
+        if self.input.is_some() {
+            return Capabilities {
+                capture: true,
+                input_injection: true,
+                physical_input_monitoring: true,
+                intervention: Some(InterventionCapability {
+                    source: InterventionSource::Evdev,
+                    relinquishment_bound: Duration::from_millis(100),
+                }),
+                ..Capabilities::default()
+            };
+        }
         Capabilities {
             capture: true,
             ..Capabilities::default()
@@ -1522,6 +1634,8 @@ mod tests {
                 tool: CaptureTool::Grim,
                 bounds,
             })),
+            #[cfg(feature = "wlr-input")]
+            input: None,
         }
     }
 
@@ -1877,6 +1991,23 @@ mod tests {
     fn an_observation_only_session_reports_no_input_events_instead_of_failing() {
         // The control owner ends the session on any error from this stream.
         assert!(desktop().input_events().next().now_or_never().is_none());
+    }
+
+    /// Without `wlr-input`, or when the compositor/evdev check fails, Wayland
+    /// behaves exactly as before: capture only, every input call refused.
+    #[tokio::test]
+    async fn feature_off_input_still_unavailable() {
+        let d = desktop();
+        assert!(d.move_to(0, 0).is_err());
+        assert!(d.button(MouseButton::Left, true).is_err());
+        assert!(d.wheel(1).is_err());
+        assert!(d.key("a", true).is_err());
+        assert!(d.type_text("a").await.is_err());
+        assert!(d.before_key("a", true).is_ok());
+        let caps = d.caps();
+        assert!(caps.capture && !caps.input_injection && !caps.physical_input_monitoring);
+        assert!(caps.intervention.is_none());
+        assert!(d.active_window().unwrap().is_none());
     }
 
     #[test]

@@ -20,6 +20,15 @@ wayland = [
     "dep:wayland-scanner",
     "dep:zbus",
 ]
+# Native Wayland input (click, type, scroll) on wlroots-style compositors
+# (Hyprland, niri, Sway ...) through zwlr_virtual_pointer_v1 and
+# zwp_virtual_keyboard_v1. Needs libxkbcommon at build time.
+wlr-input = [
+    "wayland",
+    "dep:evdev",
+    "dep:wdotool-core",
+    "dep:xkbcommon",
+]
 
 [dependencies]
 base64 = "0.23"
@@ -58,6 +67,9 @@ wayland-backend = { version = "0.3", optional = true }
 wayland-client = { version = "0.31", optional = true }
 wayland-protocols = { version = "0.32", optional = true, features = ["client", "unstable"] }
 wayland-scanner = { version = "0.31", optional = true }
+evdev = { version = "0.13", optional = true, features = ["tokio"] }
+wdotool-core = { version = "=0.5.3", optional = true, default-features = false, features = ["wlroots"] }
+xkbcommon = { version = "0.9", optional = true }
 x11rb = { version = "0.14", default-features = false, features = ["randr", "render", "shape", "xfixes", "xinput", "xtest", "xkb", "composite", "shm", "image"] }
 zbus = { version = "6.6", optional = true, default-features = false, features = ["tokio"] }
 
@@ -72,6 +84,7 @@ core-graphics = "0.25"
 foreign-types = "0.5"
 
 [dev-dependencies]
+async-trait = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "net", "time", "test-util"] }
 

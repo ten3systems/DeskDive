@@ -193,11 +193,15 @@ async fn wayland_display(report: &mut Report, request: CaptureRequest) -> Result
             );
         }
     }
+    let input = deskdive::desktop::wayland::input_status();
     report.check(
         "Input injection",
-        false,
-        "native Wayland is capture-only. Guide cannot click or type",
-        "use --session x11 to drive XWayland windows only",
+        input.is_ok(),
+        match &input {
+            Ok(detail) => format!("YES: {detail}"),
+            Err(reason) => format!("NO: {reason}"),
+        },
+        "use --session x11 to drive XWayland windows only, or run a wlroots compositor (Hyprland, niri, Sway) with the wlr-input build",
     );
     let fix = "use grim on wlroots, approve ScreenCast monitor sharing on GNOME, or run deskdive register on KDE Plasma";
 
