@@ -193,7 +193,10 @@ async fn wayland_display(report: &mut Report, request: CaptureRequest) -> Result
             );
         }
     }
+    #[cfg(feature = "wayland")]
     let input = deskdive::desktop::wayland::input_status();
+    #[cfg(not(feature = "wayland"))]
+    let input: Result<&str, String> = Err("native Wayland is capture-only in this build".into());
     report.check(
         "Input injection",
         input.is_ok(),
