@@ -129,6 +129,20 @@ def listen(sock_path: Path, out: list[str], counts: Counter, lock: threading.Loc
         time.sleep(1)
 
 
+def ask_local(endpoint: str, model: str, text: str) -> str:
+    """The same question to a local OpenAI-compatible server (llama.cpp), so nothing leaves the machine."""
+    import urllib.request
+    body = {"model": model, "max_tokens": 400, "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": text}]}
+    req = urllib.request.Request(endpoint.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r)["choices"][0]["message"]["content"].strip() or "LOW\nsentinel: empty answer"
+    except Exception as e:
+        return f"MEDIUM\nsentinel: local model call failed: {e}"[:300]
+
+
 def ask(model: str, text: str) -> str:
     cmd = ["claude", "-p", "--model", model, "--tools", "", "--append-system-prompt", PROMPT]
     try:
@@ -146,10 +160,17 @@ def main() -> None:
     ap.add_argument("logs", nargs="*", type=Path)
     ap.add_argument("--socket", type=Path)
     ap.add_argument("--model", default="sonnet")
+    ap.add_argument("--local", metavar="URL", help="ask a local OpenAI-compatible server instead of claude, e.g. "
+                    "http://127.0.0.1:18092/v1 (only 127.0.0.1/localhost is accepted)")
     ap.add_argument("--every", type=float, default=30.0, help="seconds between batches")
     ap.add_argument("--report", type=Path)
     a = ap.parse_args()
-    if not shutil.which("claude"):
+    if a.local:
+        from urllib.parse import urlparse
+        u = urlparse(a.local)
+        if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost"):
+            sys.exit("--local must be http://127.0.0.1 or http://localhost")
+    if not a.local and not shutil.which("claude"):
         sys.exit("sentinel: the claude CLI is not on PATH")
     if not a.logs and not a.socket:
         sys.exit("sentinel: give at least one log file or --socket")
@@ -186,7 +207,8 @@ def main() -> None:
             body = "\n".join(batch)
             if seen:
                 body += f"\n[socket] event counts this batch: {json.dumps(seen)}"
-            verdict = ask(a.model, f"New log lines since the last check ({stamp}):\n<logs>\n{body}\n</logs>")
+            verdict = (ask_local(a.local, a.model, f"New log lines since the last check ({stamp}):\n<logs>\n{body}\n</logs>")
+                       if a.local else ask(a.model, f"New log lines since the last check ({stamp}):\n<logs>\n{body}\n</logs>"))
             level = verdict.splitlines()[0].strip().upper() if verdict else "?"
             print(f"\n[{stamp}] {len(batch)} lines -> {verdict}", flush=True)
             with report.open("a") as f:
