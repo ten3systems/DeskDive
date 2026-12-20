@@ -82,6 +82,13 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
             "launch_app" => Command::new("gtk-launch"),
             "focus_window" => {
                 let mut focus = Command::new("wmctrl");
+                // An X11 window id ("0x3a00007") names one window; a title can match several.
+                if target
+                    .strip_prefix("0x")
+                    .is_some_and(|id| u32::from_str_radix(id, 16).is_ok())
+                {
+                    focus.arg("-i");
+                }
                 focus.arg("-a");
                 focus
             }

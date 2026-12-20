@@ -247,7 +247,9 @@ class HandConfig:
     swipe_left: float = 0.08     # sideways travel, in frame widths; his strokes to the left are shorter
     swipe_right: float = 0.10
     swipe_slope: float = 0.6     # sideways travel must be at least this x vertical travel: his hand rises as it swipes
-    swipe_ms: int = 900
+    swipe_ms: int = 650          # a resting hand drifts as far, but slower
+    swipe_max: float = 0.45      # further than this is the tracker jumping to something else
+    raised_y: float = 0.8        # a stroke gets the hand at least this high (0 = top of the frame)
     flick_dist: float = 0.18     # upward travel, in frame heights
     flick_ms: int = 700
     flick_slope: float = 0.3     # sideways travel must be at most this x upward travel
@@ -296,14 +298,15 @@ class HandGestures:
                 continue  # long past, or still moving that way
             for start in recent:
                 dx = image_dir * (end.x - start.x)
-                if 0 < end.t_ms - start.t_ms <= c.swipe_ms and dx >= dist and dx >= c.swipe_slope * abs(end.y - start.y):
-                    stroke = [h.open for h in recent if start.t_ms <= h.t_ms <= end.t_ms]
-                    if 2 * sum(stroke) >= len(stroke) and self._calm_before(end, c.swipe_ms):
+                if 0 < end.t_ms - start.t_ms <= c.swipe_ms and dist <= dx <= c.swipe_max and dx >= c.swipe_slope * abs(end.y - start.y):
+                    stroke = [h for h in recent if start.t_ms <= h.t_ms <= end.t_ms]
+                    raised = min(h.y for h in stroke) <= c.raised_y  # not down on the desk or keyboard
+                    if raised and 2 * sum(h.open for h in stroke) >= len(stroke) and self._calm_before(end, c.swipe_ms):
                         # image +x is the user's left unless the camera mirrors
                         return self._fire(t_ms, "swipe_left" if (image_dir > 0) != c.mirrored else "swipe_right", dx, end.t_ms - start.t_ms)
                     break
         top = min(recent, key=lambda h: h.y)
-        if 0 < t_ms - top.t_ms <= c.flick_back_ms:
+        if 0 < t_ms - top.t_ms <= c.flick_back_ms and top.y <= c.raised_y:
             ups = [h for h in recent if 0 < top.t_ms - h.t_ms <= c.flick_ms and h.y - top.y >= c.flick_dist
                    and abs(h.x - top.x) <= c.flick_slope * (h.y - top.y)]
             if ups:
@@ -321,8 +324,9 @@ class HandGestures:
 
     def _fire(self, t_ms: int, kind: str, dist: float, ms: int) -> GestureEvent:
         self._last_fire = t_ms
+        top = min((h.y for h in self._hist), default=0.0)  # how high the hand got, to explain a false one later
         self._hist.clear()
-        return GestureEvent(t_ms, kind, {"dist": round(dist, 2), "ms": ms})
+        return GestureEvent(t_ms, kind, {"dist": round(dist, 2), "ms": ms, "top": round(top, 2)})
 
     def _hold(self, t_ms: int, s: HandSample) -> Optional[GestureEvent]:
         name = HOLD_GESTURES.get(s.gesture, "") if s.score >= self.cfg.hold_score else ""

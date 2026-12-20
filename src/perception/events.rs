@@ -136,6 +136,14 @@ pub enum PerceptionEvent {
         y: f64,
         area: [f64; 4],
     },
+    /// You asked for focus on the window you were looking at (wink, tsk and so on).
+    /// `id` is the window system's own id.
+    FocusWindow {
+        t: i64,
+        id: String,
+        #[serde(default)]
+        by: String,
+    },
     /// A head or hand gesture. `intent` is what ddperc's map says it means
     /// (None = report only).
     Gesture {
@@ -211,6 +219,12 @@ mod tests {
             r,
             Some(PerceptionEvent::ReadingScroll { ticks: -1, .. })
         ));
+        let w = PerceptionEvent::parse(
+            r#"{"t":4,"type":"focus_window","id":"0x3a00007","app":"kitty","title":"T","by":"wink"}"#,
+        );
+        assert!(
+            matches!(w, Some(PerceptionEvent::FocusWindow { id, by, .. }) if id == "0x3a00007" && by == "wink")
+        );
         let o =
             PerceptionEvent::parse(r#"{"t":4,"type":"menu_open","anchor":[1,2,3,4],"petals":[]}"#);
         assert!(matches!(o, Some(PerceptionEvent::MenuOpen { .. })));

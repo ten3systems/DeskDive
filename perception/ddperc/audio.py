@@ -49,6 +49,7 @@ class Mic:
         self._q: "queue.Queue[tuple[int, bytes]]" = queue.Queue()
         self._ring: deque[bytes] = deque(maxlen=max(1, preroll_ms // FRAME_MS))
         self._utt: Optional[list[bytes]] = None
+        self.frames: list[tuple[int, bytes]] = []  # what the last poll drained, for listening to clicks
         self._stream = sd.RawInputStream(
             samplerate=RATE, blocksize=FRAME_SAMPLES, channels=1, dtype="int16", device=device, callback=self._cb
         )
@@ -66,6 +67,7 @@ class Mic:
     def poll(self) -> list[tuple[int, bool]]:
         """Drain captured frames; returns (t_ms, is_speech) per frame."""
         out = []
+        self.frames = []
         while True:
             try:
                 t, pcm = self._q.get_nowait()
@@ -73,6 +75,7 @@ class Mic:
                 return out
             if len(pcm) != FRAME_SAMPLES * 2:
                 continue
+            self.frames.append((t, pcm))
             speech = self._vad.is_speech(pcm, RATE)
             if self._utt is not None:
                 self._utt.append(pcm)

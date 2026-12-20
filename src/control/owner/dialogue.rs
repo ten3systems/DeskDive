@@ -33,7 +33,7 @@ pub(super) struct Destination {
     pub grant: Option<GrantLease>,
     pub command_reply: Option<Reply<()>>,
     pub queued: Duration,
-    /// A scroll the person made with their eyes or hand. It runs like an instant
+    /// A scroll or window focus the person asked for with eyes, face or hand. It runs like an instant
     /// command: the checks that stop a model from looping don't apply.
     pub by_person: bool,
 }

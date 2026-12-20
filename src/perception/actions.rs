@@ -12,6 +12,7 @@
 //!   backend (the shared hands layer on Wayland) like any other action.
 //! - `reading_scroll` (reading mode) scrolls the same way, but leaves the pointer
 //!   where it is when that is already over the column you're reading.
+//! - `focus_window` (a wink, tsk and so on) focuses that window by id.
 //! - `workspace_next` / `workspace_prev` are submitted as a `key` action with
 //!   your workspace chord, through the same Gate (so dry-run holds them too).
 use tokio::sync::broadcast::error::RecvError;
@@ -21,6 +22,7 @@ use crate::control::{
     Action, ControlError, ControlHandle, Envelope, ResultMsg, SessionState, Update,
 };
 use crate::desktop::{CaptureRequest, NormPoint, Observation};
+use crate::models::Target;
 
 /// Wheel ticks per flick (positive scrolls up, as in DeskDive's scroll action).
 const SCROLL_TICKS: i32 = 5;
@@ -117,7 +119,26 @@ async fn scroll_at(
 ) -> Result<(), String> {
     let (obs, envelope) = fresh(control).await?;
     let target = at(&obs).unwrap_or(NormPoint { x: 0.5, y: 0.5 });
-    outcome(control.scroll_by_person(envelope, target, delta).await)
+    let scroll = Action::Scroll {
+        target: Target::Point(target),
+        delta,
+    };
+    outcome(
+        control
+            .act_for_person(envelope, Update::Ready(scroll))
+            .await,
+    )
+}
+
+/// Focus one window by its id, through the same Gate.
+async fn focus_window(control: &ControlHandle, id: String) -> Result<(), String> {
+    let (_, envelope) = fresh(control).await?;
+    let focus = Update::SemanticAction {
+        intent: "focus_window".into(),
+        target: id,
+        expected_effect: "The window you were looking at has focus".into(),
+    };
+    outcome(control.act_for_person(envelope, focus).await)
 }
 
 async fn switch_workspace(control: &ControlHandle, dir: i32) -> Result<(), String> {
@@ -195,6 +216,13 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 .await;
                 if let Err(e) = scrolled {
                     tracing::warn!("Reading scroll failed: {e}");
+                }
+                continue;
+            }
+            if let PerceptionEvent::FocusWindow { id, by, .. } = ev {
+                tracing::info!("Perception: {by} -> focus {id}");
+                if let Err(e) = focus_window(&control, id).await {
+                    tracing::warn!("Window focus failed: {e}");
                 }
                 continue;
             }

@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from .events import default_socket_path
-from .overlay_draw import OverlayState, draw
+from .overlay_draw import NOTES, OverlayState, draw
 
 
 def _reader(path: Path, on_event, on_state, conn: list) -> None:
@@ -159,8 +159,39 @@ def main(argv: list[str] | None = None) -> None:
     win.connect("realize", set_input_region)
     win.connect("destroy", Gtk.main_quit)
 
+    NOTE_MS = 2500
+    note_timer = [0]
+    ticking = [0.0]  # time of the last animation step; 0 = not running
+
+    def clear_note() -> bool:
+        note_timer[0], st.note = 0, None
+        area.queue_draw()
+        return False
+
+    def tick() -> bool:
+        """Glide the gaze spot, redrawing only where it was and is."""
+        g = st.glow
+        if g is None:
+            ticking[0] = 0.0
+            return False
+        old, t = g.area(), time.monotonic()
+        g.step(t - ticking[0])
+        ticking[0] = t
+        for r in (old, g.area()):
+            if r:
+                area.queue_draw_area(*r)
+        return True
+
     def handle(ev: dict) -> bool:
-        if st.apply(ev):
+        redraw, note = st.apply(ev), st.note
+        if st.glow and not ticking[0]:
+            ticking[0] = time.monotonic()
+            GLib.timeout_add(16, tick)
+        if redraw and note and ev.get("type") in NOTES:
+            if note_timer[0]:
+                GLib.source_remove(note_timer[0])
+            note_timer[0] = GLib.timeout_add(NOTE_MS, clear_note)
+        if redraw:
             set_input_region()
             area.queue_draw()
         return False

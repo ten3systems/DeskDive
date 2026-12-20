@@ -6,12 +6,13 @@ screen centre, so a corner companion opens its menu into the screen.
 
   closed --(companion dwell)--> open --(petal dwell)--> select, closed
                                   |--(valid gaze away >= look_away_ms)--> closed
+                                  |--(swipe left)--> closed
                                   |--(timeout_ms)--> closed
 
 Each item has two separate places: its label, near the companion, which can be
 read for as long as you like, and its petal further out, which is the only part
-that picks it. The last petal opens Settings: both dwell times and the microphone.
-A changed setting is kept only after a yes; no answer counts as no. The same
+that picks it. The last petal opens Settings: both dwell times, the microphone, the
+ways to focus a window, and the hints. A changed time or microphone is kept only after a yes; no answer counts as no. The same
 question page (`ask`) is meant for questions from elsewhere later on.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from .focus import TRIGGERS
 from .gaze import DwellTarget, GazeSample, Rect
 
 DEFAULT_ITEMS = [
@@ -55,6 +57,8 @@ class Settings:
     pick_ms: int = 900  # look at a petal this long to pick it
     mic: Optional[str] = None  # PulseAudio source name; None = the system default
     dot: Optional[tuple[int, int]] = None  # top-left of the companion dot once dragged; None = the default corner
+    focus: list[str] = field(default_factory=lambda: ["wink", "click"])  # focus triggers switched on, see focus.py
+    hints: bool = True  # say on screen what you can do, and what a gesture just did
     path: Optional[Path] = None
 
     STEP_MS = 200
@@ -68,6 +72,9 @@ class Settings:
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.mic = saved.get("mic") or None
+        if isinstance(saved.get("focus"), list):
+            self.focus = [f for f in TRIGGERS if f in saved["focus"]]
+        self.hints = bool(saved.get("hints", True))
         try:
             x, y = saved["dot"]
             self.dot = (int(x), int(y))
@@ -81,7 +88,8 @@ class Settings:
         if self.path:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic, "dot": self.dot}))
+                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic, "dot": self.dot,
+                                                 "focus": self.focus, "hints": self.hints}))
             except OSError as e:
                 print(f"menu settings not saved: {e}")
 
@@ -184,8 +192,10 @@ class MenuEvent:
 
 
 class RadialMenu:
-    SETTINGS, TIMING, MIC, MORE, BACK = (MenuItem(i, l) for i, l in (
-        ("settings", "Settings"), ("timing", "Timing"), ("mic", "Microphone"), ("more", "More"), ("back", "Back")))
+    SETTINGS, TIMING, MIC, FOCUS, MORE, BACK = (MenuItem(i, l) for i, l in (
+        ("settings", "Settings"), ("timing", "Timing"), ("mic", "Microphone"), ("focus", "Window focus"), ("more", "More"), ("back", "Back")))
+    HINTS = {"question": "Nod or shake your head, or look at a circle", "mic": "Look at a circle to pick. Flick up for more. Swipe left to close"}
+    HINT = "Look at a circle to pick. Swipe left or look away to close"
     YES, NO = MenuItem("yes", "Yes (nod)"), MenuItem("no", "No (shake)")
     STEPS = {"open_slower": ("open_ms", 1), "open_faster": ("open_ms", -1), "pick_slower": ("pick_ms", 1), "pick_faster": ("pick_ms", -1)}
     MICS_SHOWN = 4
@@ -203,6 +213,7 @@ class RadialMenu:
         self._kept = (self.settings.open_ms, self.settings.pick_ms)  # times to go back to without a yes
         self._question: Optional[tuple[str, str, Callable[[bool], None]]] = None  # id, text, what to do with the answer
         self._question_ms = cfg.timeout_ms
+        self.triggers: list[str] = []  # focus triggers that work here; none = not in the menu
         self.reading: Optional[bool] = None  # whether reading mode is on; None = not available, so not in the menu
         self._active_ms = 0  # opened, or last used a Settings item
         self._away_since: Optional[int] = None
@@ -223,7 +234,10 @@ class RadialMenu:
             reading = [] if self.reading is None else [MenuItem("reading", "Stop reading mode" if self.reading else "Reading mode")]
             return [*self.cfg.items, *reading, self.SETTINGS]
         if self.page == "settings":
-            return [self.TIMING, self.MIC, self.BACK]
+            return [self.TIMING, self.MIC, *([self.FOCUS] if self.triggers else []),
+                    MenuItem("hints", f"Hints: {'on' if self.settings.hints else 'off'}"), self.BACK]
+        if self.page == "focus":
+            return [*(MenuItem(f"focus:{f}", f"{TRIGGERS[f]}: {'on' if f in self.settings.focus else 'off'}") for f in self.triggers), self.BACK]
         if self.page == "question":
             return [self.YES, self.NO]
         if self.page == "mic":
@@ -252,7 +266,7 @@ class RadialMenu:
         self.anchor = anchor
 
     def answer(self, yes: bool, by: str) -> list[MenuEvent]:
-        """Answer the open question; `by` is nod, shake, gaze or timeout."""
+        """Answer the open question; `by` is nod, shake, gaze, swipe_left or timeout."""
         if not self.asking or self._question is None:
             return []
         (qid, _, then), self._question = self._question, None
@@ -283,10 +297,16 @@ class RadialMenu:
         return MenuEvent("menu_open", {
             "page": page,
             "title": self._question[1] if page == "question" and self._question else None,
+            "hint": self._hint() if self.settings.hints else None,
             "anchor": [self.anchor.x, self.anchor.y, self.anchor.w, self.anchor.h],
             "petals": [{"id": p.item.id, "label": p.item.label, "rect": [p.rect.x, p.rect.y, p.rect.w, p.rect.h],
                         "label_rect": [p.label_rect.x, p.label_rect.y, p.label_rect.w, p.label_rect.h]} for p in self.petals],
         })
+
+    def _hint(self) -> str:
+        if self.page == "mic" and len(self._mics) <= self.MICS_SHOWN:
+            return self.HINT
+        return self.HINTS.get(self.page, self.HINT)
 
     def close(self, reason: str) -> MenuEvent:
         self.petals = []
@@ -306,9 +326,13 @@ class RadialMenu:
                 s.open_ms, s.pick_ms = self._kept
         return self.ask("timing", f"Keep opening at {s.open_ms / 1000:.1f} s and picking at {s.pick_ms / 1000:.1f} s?", then, t_ms, picked)
 
+    def cancel(self, t_ms: int) -> list[MenuEvent]:
+        """A swipe left: close, as looking away does. On a question it's a no."""
+        return self._leave("swipe_left", t_ms) if self.is_open else []
+
     def _leave(self, reason: str, t_ms: int) -> list[MenuEvent]:
         if self.page == "question":
-            return self.answer(False, "timeout")
+            return self.answer(False, reason)
         ask = self._leave_timing(t_ms) if self.page == "timing" else None
         return [ask or self.close(reason)]
 
@@ -323,6 +347,15 @@ class RadialMenu:
             if p.item.command:
                 fields["command"] = p.item.command
             return [MenuEvent("menu_select", fields), self.close("selected")]
+        if i == "hints":
+            self.settings.hints = not self.settings.hints
+            self.settings.save()
+            return [self._show("settings", t_ms, p)]
+        if i.startswith("focus:"):
+            on = set(self.settings.focus) ^ {i[6:]}
+            self.settings.focus = [f for f in TRIGGERS if f in on]
+            self.settings.save()
+            return [self._show("focus", t_ms, p)]
         if self.page == "settings" and i != "back":
             if i == "mic":
                 self._mics, self._first_mic = self._list_mics(), 0

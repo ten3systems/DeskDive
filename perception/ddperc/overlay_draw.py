@@ -25,6 +25,10 @@ class OverlayState:
     petals: list[dict] = field(default_factory=list)  # {id,label,rect,label_rect,p}
     gaze: Optional[tuple[int, int, bool]] = None
     show_gaze: bool = False
+    hint: Optional[str] = None  # what you can do on the open page
+    hints: bool = True
+    note: Optional[str] = None  # what a gesture or focus trigger just did; the overlay clears it
+    glow: Optional["Glow"] = None  # soft gaze spot, only while the menu is open
     flash: Optional[str] = None  # label of the petal just selected
     drag: Optional[tuple[float, float]] = None  # pointer offset inside the dot while it is being dragged
 
@@ -50,6 +54,7 @@ class OverlayState:
             if not self.drag:
                 self.sprite, self.zone = tuple(ev["sprite"]), tuple(ev["zone"])
             self.screen = tuple(ev.get("screen", self.screen))
+            self.hints = bool(ev.get("hints", True))
         elif t == "gate":
             self.gate = ev.get("state", "closed")
         elif t == "dwell_progress":
@@ -60,7 +65,10 @@ class OverlayState:
             self.dwell = 1.0
         elif t == "menu_open":
             self.petals = [dict(p, p=0.0) for p in ev.get("petals", [])]
-            self.title = ev.get("title")
+            self.title, self.hint = ev.get("title"), ev.get("hint")
+            self.note = None
+            if self.glow is None:
+                self.glow = Glow()
             self.flash = None
         elif t == "menu_hover":
             for p in self.petals:
@@ -69,14 +77,85 @@ class OverlayState:
         elif t == "menu_select":
             self.flash = ev.get("label")
         elif t == "menu_close":
-            self.petals, self.title, self.dwell = [], None, 0.0
+            self.petals, self.title, self.hint, self.glow, self.dwell = [], None, None, None, 0.0
+        elif t in NOTES and self.hints and NOTES[t](ev):
+            self.note = NOTES[t](ev)
         elif t == "gaze":
+            if self.glow:
+                self.glow.look(float(ev["x"]), float(ev["y"]), bool(ev.get("valid", True)))
             if not self.show_gaze:
                 return False
             self.gaze = (int(ev["x"]), int(ev["y"]), bool(ev.get("valid", True)))
         else:
             return False
         return True
+
+
+@dataclass
+class Glow:
+    """Where you're looking, as a slow soft spot: the eyes' small jumps never reach it.
+
+    The spot follows a resting point that only moves once gaze is `SLACK` px away
+    from it, and glides there on a critically damped spring, so it can't jitter,
+    overshoot or start abruptly. It fades while the eyes are lost.
+    """
+
+    SLACK = 45.0
+    SETTLE = 0.16  # s; about 0.5 s to glide to a new place
+    RADIUS = 70
+
+    x: Optional[float] = None
+    y: float = 0.0
+    alpha: float = 0.0
+    _rest: tuple[float, float] = (0.0, 0.0)
+    _v: tuple[float, float] = (0.0, 0.0)
+    _seen: bool = False
+
+    def look(self, x: float, y: float, valid: bool) -> None:
+        self._seen = valid
+        if not valid:
+            return
+        if self.x is None:
+            self.x, self.y, self._rest = x, y, (x, y)
+            return
+        dx, dy = x - self._rest[0], y - self._rest[1]
+        d = math.hypot(dx, dy)
+        if d > self.SLACK:
+            k = 1 - self.SLACK / d if d < 4 * self.SLACK else 1.0  # a real look elsewhere goes all the way
+            self._rest = (self._rest[0] + dx * k, self._rest[1] + dy * k)
+
+    def step(self, dt: float) -> None:
+        if self.x is None:
+            return
+        dt, w = min(dt, 0.05), 1 / self.SETTLE
+        p, v = [self.x, self.y], list(self._v)
+        for i in (0, 1):  # exact critically damped step, so any frame rate gives the same path
+            off = p[i] - self._rest[i]
+            c = (v[i] + w * off) * dt
+            e = math.exp(-w * dt)
+            p[i], v[i] = self._rest[i] + (off + c) * e, (v[i] - w * c) * e
+        self.x, self.y, self._v = p[0], p[1], (v[0], v[1])
+        self.alpha += ((1.0 if self._seen else 0.0) - self.alpha) * min(1.0, dt * 5)
+
+    def area(self) -> Optional[tuple[int, int, int, int]]:
+        r = self.RADIUS + 2
+        return None if self.x is None else (int(self.x) - r, int(self.y) - r, 2 * r, 2 * r)
+
+
+INTENTS = {"workspace_prev": "previous workspace", "workspace_next": "next workspace", "scroll_up": "scroll up", "scroll_down": "scroll down"}
+TRIGGER_NAMES = {"wink": "Wink", "blink": "Double blink", "brows": "Raised brows", "click": "Tsk tsk"}
+
+
+def _short(s: str, n: int = 40) -> str:
+    return s if len(s) <= n else s[: n - 1].rstrip() + "\u2026"
+
+
+# What to say after something happened, by event type; None says nothing.
+NOTES = {
+    "gesture": lambda e: f"{e.get('gesture', '').replace('_', ' ').capitalize()}: {INTENTS[e['intent']]}" if e.get("intent") in INTENTS else None,
+    "focus_window": lambda e: f"{TRIGGER_NAMES.get(e.get('by'), 'Focus')}: focused {_short(e.get('title') or e.get('app') or 'window')}",
+    "reading": lambda e: "Reading mode on. Look at the dot to stop it" if e.get("on") else "Reading mode off",
+}
 
 
 def _rounded(ctx, x, y, w, h, r):
@@ -172,12 +251,56 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.move_to(tx + 28, ty + th / 2 + 9)
         ctx.show_text(st.title)
 
+    if st.petals and st.hint:
+        _text_box(ctx, st.hint, hint_place(st), st.screen)
+    elif st.sprite and not st.petals and (st.note or (st.hints and 0.15 < st.dwell < 1.0)):
+        _text_box(ctx, st.note or "Keep looking to open the menu", note_place(st), st.screen)
+
+    if st.glow and st.glow.x is not None and st.glow.alpha > 0.01:
+        g, a = st.glow, st.glow.alpha
+        soft = cairo.RadialGradient(g.x, g.y, 0, g.x, g.y, g.RADIUS)
+        for at, strength in ((0.0, 0.42), (0.25, 0.33), (0.5, 0.15), (0.75, 0.04), (1.0, 0.0)):  # close to a gaussian
+            soft.add_color_stop_rgba(at, 0.55, 0.85, 1.0, strength * a)
+        ctx.set_source(soft)
+        ctx.arc(g.x, g.y, g.RADIUS, 0, 2 * math.pi)
+        ctx.fill()
+
     if st.show_gaze and st.gaze:
         gx, gy, ok = st.gaze
         ctx.set_source_rgba(0.3, 1, 0.4, 0.55) if ok else ctx.set_source_rgba(1, 0.3, 0.3, 0.35)
         ctx.arc(gx, gy, 10, 0, 2 * math.pi)
         ctx.fill()
     ctx.restore()
+
+
+def _text_box(ctx, text: str, place: tuple[float, float, bool], screen: tuple[int, int]) -> None:
+    """One quiet line. `place` is the right edge and the top, or the bottom if the last value is true."""
+    ctx.set_font_size(20)
+    ext = ctx.text_extents(text)
+    w, h = ext.width + 36, 42
+    right, y, above = place
+    x = min(max(right - w, 12), screen[0] - w - 12)
+    y = min(max(y - h if above else y, 8), screen[1] - h - 8)
+    _rounded(ctx, x, y, w, h, 12)
+    ctx.set_source_rgba(0.08, 0.09, 0.11, 0.85)
+    ctx.fill()
+    ctx.set_source_rgba(1, 1, 1, 0.85)
+    ctx.move_to(x + 18 - ext.x_bearing, y + h / 2 + 7)
+    ctx.show_text(text)
+
+
+def hint_place(st: OverlayState) -> tuple[float, float, bool]:
+    """Above everything on the page, or below it when the menu opens at the top."""
+    boxes = [r for p in st.petals for r in (p["rect"], p.get("label_rect") or p["rect"])]
+    top, bottom = min(r[1] for r in boxes), max(r[1] + r[3] for r in boxes)
+    right = max(r[0] + r[2] for r in boxes)
+    extra = 64 + 24 if st.title else 0
+    return (right, top - 20 - extra, True) if top - 20 - extra - 42 >= 8 else (right, bottom + 20 + extra, False)
+
+
+def note_place(st: OverlayState) -> tuple[float, float, bool]:
+    x, y, w, _ = st.sprite
+    return (x + w, y - 8, True) if y > 80 else (x + w, y + st.sprite[3] + 8, False)
 
 
 def title_rect(st: OverlayState, text_w: float) -> tuple[float, float, float, float]:

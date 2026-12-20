@@ -10,9 +10,11 @@ import argparse
 import json
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 from .events import EventBus
+from .focus import TRIGGERS, ClickTrigger, FaceTriggers, input_idle
 from .gaze import DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rect, PolyCorrection, Smoother, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 from .menu import MenuConfig, RadialMenu, Settings
@@ -150,11 +152,17 @@ def main(argv: list[str] | None = None) -> None:
     reader = Reader() if menu and locator else None  # it has to know which window the text is in
     if menu and reader:
         menu.reading = False
+    face_t = FaceTriggers() if menu and locator else None
+    idle = input_idle() if face_t and mic else None
+    click_t = ClickTrigger(idle) if idle else None
+    if face_t:
+        menu.triggers = [f for f in TRIGGERS if f != "click" or click_t]
+    looks: deque[tuple[int, float, float]] = deque(maxlen=50)  # recent fixations: start, x, y
     print(f"events: {bus.path}  windows={locator.name if locator else 'off'}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
 
     def emit_companion() -> None:
         bus.emit("companion", sticky="companion", sprite=[companion.x, companion.y, companion.w, companion.h],
-                 zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh])
+                 zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh], hints=settings.hints)
 
     def on_client(msg: dict) -> None:
         """The overlay says the dot is being dragged (`done` false) or was dropped."""
@@ -179,6 +187,7 @@ def main(argv: list[str] | None = None) -> None:
             settings.save()
             emit_companion()
 
+    hints_shown = [settings.hints]
     dragging = 0  # when the dot was last reported moving; looking at it then must not open the menu
     emit_companion()
     flog = a.feature_log.open("a") if a.feature_log else None
@@ -207,6 +216,9 @@ def main(argv: list[str] | None = None) -> None:
                 if reader.on:
                     reading(True, mev.fields["by"], offered_in)
         dwell.dwell_ms = settings.open_ms
+        if settings.hints != hints_shown[0]:
+            hints_shown[0] = settings.hints
+            emit_companion()
 
     offered_in = ""  # id of the window reading mode was last offered for
 
@@ -224,6 +236,13 @@ def main(argv: list[str] | None = None) -> None:
         elif not menu.question_covers(Rect(round(line.x0), round(line.y) - 100, round(line.x1 - line.x0), 400)):  # where you'll read meanwhile
             offered_in = w.id
             on_menu([menu.ask("reading", "Scroll for you while you read?", lambda yes: None, now, timeout_ms=8000)])
+
+    def on_focus(by: str, since: int) -> None:
+        """Ask for focus on the window you were looking at just before the wink (or other trigger) began."""
+        at = next(((x, y) for t, x, y in reversed(looks) if t <= since - 80), None)
+        w = locator.at(*at) if at and not menu.is_open else None
+        if w and not w.focused:
+            bus.emit("focus_window", id=w.id, app=w.app, title=w.title, by=by)
 
     def on_gate(ev) -> None:
         if ev is None:
@@ -261,6 +280,11 @@ def main(argv: list[str] | None = None) -> None:
                         on_menu(menu.answer(said == "nod", said))
                 else:
                     answer_g.reset()
+                if face_t and settings.focus:
+                    asked = face_t.push(f.t_ms, f.blend, f.pitch, f.present and not gate.talking_recently(f.t_ms),
+                                        bool(gaze_pt and gaze_pt.valid), set(settings.focus))
+                    if asked:
+                        on_focus(*asked)
                 if head_g:
                     gev = head_g.push(f.t_ms, f.yaw, f.pitch, f.present, suppressed=gate.talking_recently(f.t_ms))
                     if gev:
@@ -286,14 +310,21 @@ def main(argv: list[str] | None = None) -> None:
                         "score": round(hs.score, 3)}, "talking": gate.talking_recently(hand[0])}) + "\n")
                 gev = hand_g.push(hand[0], hand[1], suppressed=gate.talking_recently(hand[0]))
                 turned = menu.scroll(1 if gev.gesture == "flick_up" else -1, now) if menu and gev and gev.gesture.startswith("flick_") else []
+                if menu and gev and gev.gesture == "swipe_left":
+                    turned = menu.cancel(now)
                 on_menu(turned)
-                if gev and not turned:
+                if gev and not turned and not (menu and menu.is_open):  # with the menu open a hand only works the menu
                     bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
             if mic:
                 for t, speech in mic.poll():
                     if flog:
                         flog.write(json.dumps({"kind": "vad", "t": t, "speech": speech}) + "\n")
                     on_gate(gate.on_vad(t, speech))
+                if click_t and "click" in settings.focus:
+                    for t, pcm in mic.frames:
+                        asked = click_t.push(t, pcm, gate.talking_recently(t))
+                        if asked:
+                            on_focus(*asked)
             elif gate.state in (Gate.ARMED, Gate.VERIFY):
                 on_gate(gate.on_vad(now, False))
             if source:
@@ -312,6 +343,7 @@ def main(argv: list[str] | None = None) -> None:
                     if reader and reader.expired(now):
                         reading(False, "idle")
                     if started:
+                        looks.append((now, started.x, started.y))
                         looked_at = w = locator.at(started.x, started.y) if locator else None
                         wev = w.to_event() if w else None
                         bus.emit("fixation", x=round(started.x), y=round(started.y), window=wev)

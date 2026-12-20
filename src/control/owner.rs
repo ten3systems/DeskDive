@@ -447,17 +447,13 @@ impl Owner {
                         };
                         self.submit(envelope, update, reply).await;
                     }
-                    Some(Request::PersonScroll(envelope, target, delta, reply)) => {
+                    Some(Request::ForPerson(envelope, update, reply)) => {
                         let reply = Destination {
                             caller: Some(reply),
                             by_person: true,
                             ..Destination::new(self.proposal_origin())
                         };
-                        let scroll = Action::Scroll {
-                            target: Target::Point(target),
-                            delta,
-                        };
-                        self.submit(envelope, Update::Ready(scroll), reply).await;
+                        self.submit(envelope, update, reply).await;
                     }
                     Some(Request::Observe(request, roi, reply)) => {
                         if blocked(self.status.state) {

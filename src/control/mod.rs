@@ -547,8 +547,8 @@ enum Request {
         Update,
         Reply<ResultMsg>,
     ),
-    /// See [`ControlHandle::scroll_by_person`].
-    PersonScroll(Envelope, NormPoint, i32, Reply<ResultMsg>),
+    /// See [`ControlHandle::act_for_person`].
+    ForPerson(Envelope, Update, Reply<ResultMsg>),
 }
 
 /// Read-only outcome of a physical confirmation attempt.
@@ -704,20 +704,19 @@ impl ControlHandle {
         self.submit_internal(None, envelope, update).await
     }
 
-    /// Scroll because the person asked with their own eyes or hand, at most once
-    /// per gesture or line read. Goes through the Gate and execution mode like
+    /// One scroll or window focus the person asked for with their own eyes, face or
+    /// hand. Goes through the Gate and execution mode like
     /// any action, but is not verified: reaching the end of a page is not a
     /// failed attempt, and must not pause the session. Never offer this to a
     /// model or an external client.
     #[cfg(feature = "perception")]
-    pub(crate) async fn scroll_by_person(
+    pub(crate) async fn act_for_person(
         &self,
         envelope: Envelope,
-        target: NormPoint,
-        delta: i32,
+        update: Update,
     ) -> Result<ResultMsg, ControlError> {
         ask(&self.requests, |tx| {
-            Request::PersonScroll(envelope, target, delta, tx)
+            Request::ForPerson(envelope, update, tx)
         })
         .await
     }
