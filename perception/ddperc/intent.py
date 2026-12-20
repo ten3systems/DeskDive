@@ -113,6 +113,7 @@ class MicGate:
         self._dictate_heard = False
         self._dictate_start_ms = 0
         self._dictate_peak_jaw = 0.0
+        self._heard_blind = False
         self._last_talk_ms = -10**9  # mouth motion with the jaw actually open
         self._face_present = False
         self._last_face_ms = -10**9
@@ -145,6 +146,7 @@ class MicGate:
         if self._forced:
             return None
         self._dictate, self._dictate_heard = True, False
+        self._heard_blind = False
         self._dictate_start_ms = t_ms
         self._dictate_peak_jaw = 0.0
         if self.state in (Gate.OPEN, Gate.HOLD):
@@ -170,6 +172,26 @@ class MicGate:
         if self._dictate and not self._dictate_heard and self._dictate_peak_jaw < self.cfg.verify_jaw:
             return False
         return self.mouth_active(t_ms)
+
+    def _unhear_blind(self, t_ms: int) -> Optional[GateEvent]:
+        """Speech heard while your face was out of view may have been someone
+        else's (TURBO mic-215843: a podcast during 3 s off camera). When the face
+        returns without the jaw ever reaching verify_jaw since the pick, go back
+        to waiting for you, with the original dictate_wait_ms deadline."""
+        if not (self._dictate and self._dictate_heard and self._heard_blind):
+            return None
+        self._heard_blind = False
+        if self._dictate_peak_jaw >= self.cfg.verify_jaw:
+            return None
+        self._dictate_heard = False
+        if t_ms - self._dictate_start_ms > self.cfg.dictate_wait_ms:
+            return self._to(t_ms, Gate.CLOSED, "dictate_timeout")
+        if self.state == Gate.HOLD:
+            since = self._since_ms
+            ev = self._to(t_ms, Gate.OPEN, "dictate_waiting")
+            self._since_ms = since
+            return ev
+        return None
 
     def _face_gone(self, t_ms: int) -> bool:
         """No face for a while, not a dropped frame or two: a brief loss during
@@ -201,6 +223,9 @@ class MicGate:
         self._face_present = f.present
         if f.present:
             self._last_face_ms = f.t_ms
+            reverted = self._unhear_blind(f.t_ms)
+            if reverted:
+                return reverted
         capped = self._dictate_capped(f.t_ms)
         if capped:
             return capped
@@ -239,8 +264,9 @@ class MicGate:
             # (a podcast must neither close nor extend the dictation).
             if own:
                 self._dictate_heard = True
+                self._heard_blind = self._face_gone(t_ms)
             elif self.state == Gate.OPEN:
-                if t_ms - self._since_ms > self.cfg.dictate_wait_ms:
+                if t_ms - self._dictate_start_ms > self.cfg.dictate_wait_ms:
                     return self._to(t_ms, Gate.CLOSED, "dictate_timeout")
                 return None
         if mine:

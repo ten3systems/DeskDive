@@ -488,3 +488,21 @@ def test_dictate_brief_face_loss_does_not_count_as_you():
         if ev:
             evs.append((t, ev.state, ev.reason))
     assert [(s, r) for _, s, r in evs] == [(Gate.CLOSED, "dictate_timeout")], evs
+
+
+def test_dictate_off_camera_podcast_then_face_returns_keeps_waiting():
+    from ddperc.intent import FaceSignals
+    g = MicGate()
+    g.dictate(0)
+    evs = []
+    for t in range(0, 9000, 30):
+        if t % 90 == 0:
+            present = not (1000 <= t < 3500)  # off camera 1-3.5 s, podcast throughout
+            ev = g.on_face(FaceSignals(t, {"jawOpen": 0.0, "mouthClose": 1.0} if present else {}, 0.0, 0.0, present))
+            if ev:
+                evs.append((t, ev.state, ev.reason))
+        ev = g.on_vad(t, True)
+        if ev:
+            evs.append((t, ev.state, ev.reason))
+    closes = [(t, r) for t, s, r in evs if s == Gate.CLOSED]
+    assert closes and closes[0][1] == "dictate_timeout" and 5000 <= closes[0][0] <= 5200, evs
