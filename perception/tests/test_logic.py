@@ -109,7 +109,7 @@ def test_dwell_resets_after_leaving():
     d = DwellTarget("c", Rect(0, 0, 10, 10), dwell_ms=100, grace_ms=50)
     for t in range(0, 200, 10):
         d.push(GazeSample(t, 5, 5))
-    for t in range(200, 300, 10):
+    for t in range(200, 600, 10):  # re-arm needs 300 ms of valid gaze outside
         p, _ = d.push(GazeSample(t, 500, 500))
     assert p == 0.0
 
