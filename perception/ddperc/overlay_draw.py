@@ -183,6 +183,16 @@ def _short(s: str, n: int = 40) -> str:
     return s if len(s) <= n else s[: n - 1].rstrip() + "\u2026"
 
 
+# What a petal does, shown while you look at it.
+ITEM_HELP = {
+    "stop": "Stop task: drop what DeskDive is doing. It keeps listening",
+    "pause_resume": "Pause: mic off, you have control. Type /resume to carry on",
+    "sleep": "Sleep: everything off until you look at the dot",
+    "mute": "Mute: mic off until you pick it again",
+    "dictate": "Dictate: say \"type\" and then your words",
+}
+
+
 # What to say after something happened, by event type; None says nothing.
 NOTES = {
     "gesture": lambda e: f"{e.get('gesture', '').replace('_', ' ').capitalize()}: {INTENTS[e['intent']]}" if e.get("intent") in INTENTS else None,
@@ -303,8 +313,9 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.move_to(tx + 28, ty + th / 2 + 9)
         ctx.show_text(st.title)
 
-    if st.petals and st.hint:
-        _text_box(ctx, st.hint, hint_place(st), st.screen, th)
+    looking = next((ITEM_HELP[p["id"]] for p in st.petals if p.get("p", 0) > 0 and p.get("id") in ITEM_HELP), None)
+    if st.petals and (looking or st.hint):
+        _text_box(ctx, looking or st.hint, hint_place(st), st.screen, th)
     elif st.sprite and not st.petals and (st.note or (st.hints and 0.15 < st.dwell < 1.0)):
         _text_box(ctx, st.note or ("Keep looking to wake me" if st.asleep else "Keep looking to open the menu"), note_place(st), st.screen, th)
 

@@ -205,7 +205,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             "semantic_action",
             "Request a native action such as focus_window, launch_app, open_url or clipboard_paste. Use click or key to minimize or close a window.",
             json!({
-                "intent":string,
+                "intent":{"type":"string","enum":["focus_window","launch_app","open_url","clipboard_paste"]},
                 "target":{"type":"string","description":"Plain text such as a window title, application name, URL or paste content."},
                 "expected_effect":{"type":"string","description":"Describe the expected change for verification."}
             }),

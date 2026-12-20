@@ -410,7 +410,9 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     Ok(_) => control.pause().await,
                     Err(e) => Err(e),
                 },
-                MenuAction::Stop => control.stop().await,
+                // The menu's Stop drops the task in hand; DeskDive keeps listening.
+                // Quitting DeskDive stays with Escape twice, "stop" or the terminal.
+                MenuAction::Stop => control.cancel_task().await,
                 MenuAction::Scroll(delta) => {
                     if let Err(e) = scroll(&control, &perception, delta).await {
                         tracing::warn!("Perception scroll failed: {e}");

@@ -529,6 +529,7 @@ enum Control {
     SetMuted(bool, Reply<()>),
     ReloadMemory(Reply<()>),
     Stop(Reply<()>),
+    CancelTask(Reply<()>),
     Interrupt(Envelope, Update, Reply<ResultMsg>),
     Cancel(u64, Reply<()>),
     BeginEdit(Reply<()>),
@@ -844,5 +845,10 @@ impl ControlHandle {
 
     pub async fn stop(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::Stop).await
+    }
+
+    /// Drop the command in progress and go back to listening; the session stays.
+    pub async fn cancel_task(&self) -> Result<(), ControlError> {
+        ask(&self.controls, Control::CancelTask).await
     }
 }

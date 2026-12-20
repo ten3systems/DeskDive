@@ -31,7 +31,7 @@ DEFAULT_ITEMS = [
     {"id": "dictate", "label": "Dictate"},
     {"id": "mute", "label": "Mute"},
     {"id": "pause_resume", "label": "Pause"},
-    {"id": "stop", "label": "Stop"},
+    {"id": "stop", "label": "Stop task"},
     {"id": "sleep", "label": "Sleep"},
 ]
 
