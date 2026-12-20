@@ -145,6 +145,8 @@ class TalonGaze:
                 try:
                     data, _ = self._sock.recvfrom(512)
                     m = self._json.loads(data)
+                    if float(m["x"]) == 0.0 and float(m["y"]) == 0.0:
+                        continue  # no-gaze sentinel from Talon, never a real top-left look
                     self._latest = (int(time.monotonic() * 1000), float(m["x"]), float(m["y"]))
                 except (OSError, ValueError, KeyError):
                     if self._sock.fileno() < 0:

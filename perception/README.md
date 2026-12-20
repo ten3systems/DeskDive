@@ -77,5 +77,6 @@ gaze, so dark LEDs on Linux are expected until Talon (or an engine) is running.
 **Via Talon.** Talon ships its own Linux driver for the 4C. Copy
 `talon/ddperc_gaze.py` into `~/.talon/user/`, start Talon, then run
 `ddperc --gaze talon --preview`. The script forwards normalised gaze over UDP to
-127.0.0.1:47811 (`--talon-port` to change). The Talon side is untested; if
-Talon's log shows an error from that script, send it over.
+127.0.0.1:47811 (`--talon-port` to change), about 90 frames a second. Talon's
+"no gaze" frames (exactly 0,0) are dropped, so losing tracking marks gaze invalid
+after 150 ms instead of jumping to the top-left corner.
