@@ -194,3 +194,45 @@ def test_udp_gaze_applies_correction():
     time.sleep(0.05)
     s = g.sample(int(time.monotonic() * 1000))
     assert round(s.x) == 600 and round(s.y) == 250
+
+
+def test_dwell_blink_after_fire_does_not_refire():
+    """TURBO corner test: one look fired twice when a >120 ms eye loss re-armed it."""
+    d = DwellTarget("c", Rect(0, 0, 100, 100), dwell_ms=400)
+    fires = []
+    for t in range(0, 4000, 11):  # ~90 Hz
+        blink = 1300 <= t < 1600 or 2600 <= t < 2800
+        _, f = d.push(GazeSample(t, 50, 50, valid=not blink))
+        if f:
+            fires.append(t)
+    assert len(fires) == 1
+
+
+def test_dwell_rearms_after_valid_exit():
+    d = DwellTarget("c", Rect(0, 0, 100, 100), dwell_ms=400, rearm_ms=300)
+    fires, t = [], 0
+    def look(x, ms, valid=True):
+        nonlocal t
+        for _ in range(ms // 11):
+            _, f = d.push(GazeSample(t, x, 50, valid))
+            if f:
+                fires.append(t)
+            t += 11
+    look(50, 600)          # fire 1
+    look(500, 200)         # brief look away: too short to re-arm
+    look(50, 600)          # no fire
+    look(500, 1000, False) # eyes lost outside: never counts as leaving
+    look(50, 600)          # no fire
+    look(500, 400)         # real exit >= 300 ms
+    look(50, 600)          # fire 2
+    assert len(fires) == 2
+
+
+def test_dwell_blink_mid_dwell_does_not_cancel():
+    d = DwellTarget("c", Rect(0, 0, 100, 100), dwell_ms=400)
+    fires = []
+    for t in range(0, 700, 11):
+        _, f = d.push(GazeSample(t, 50, 50, valid=not (150 <= t < 300)))
+        if f:
+            fires.append(t)
+    assert len(fires) == 1 and fires[0] < 450

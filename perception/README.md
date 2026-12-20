@@ -72,7 +72,7 @@ still written (`"truncated": true` on its event).
 | `gate` | `state` (`closed`/`armed`/`open`/`hold`), `prev`, `reason`, `score` |
 | `utterance` | `path` (WAV, 16 kHz mono) |
 | `fixation`, `fixation_end` | `x`, `y`, `ms` |
-| `dwell_progress`, `dwell`, `dwell_cancel` | `target`, `p` |
+| `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 
 ## Tobii 4C
 

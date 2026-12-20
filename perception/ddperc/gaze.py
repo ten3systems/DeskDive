@@ -287,8 +287,13 @@ class Rect:
 class DwellTarget:
     """Fires once when gaze stays inside the target for `dwell_ms`.
 
-    A short `grace_ms` tolerates tracker jitter leaving the target briefly,
-    and `pad` gives a little hysteresis margin. Re-arms only after gaze leaves.
+    - `grace_ms` tolerates valid gaze jittering out briefly while dwelling;
+      `pad` adds a little hysteresis margin once inside.
+    - Invalid samples (blink, lost eyes) carry no position: they never count as
+      leaving. A dwell in progress is only abandoned after `lost_cancel_ms` of
+      no valid gaze.
+    - After firing, it re-arms only once *valid* gaze has stayed outside for
+      `rearm_ms`, so a blink while still looking at the target can't fire twice.
     """
 
     name: str
@@ -296,24 +301,46 @@ class DwellTarget:
     dwell_ms: int = 400
     grace_ms: int = 120
     pad: int = 12
+    rearm_ms: int = 300
+    lost_cancel_ms: int = 1000
     _enter_ms: Optional[int] = field(default=None, repr=False)
     _last_in_ms: Optional[int] = field(default=None, repr=False)
     _fired: bool = field(default=False, repr=False)
+    _out_since_ms: Optional[int] = field(default=None, repr=False)
+
+    def _reset(self) -> None:
+        self._enter_ms = self._last_in_ms = self._out_since_ms = None
+        self._fired = False
 
     def push(self, s: GazeSample) -> tuple[float, bool]:
         """Returns (progress 0..1, fired_now)."""
-        inside = s.valid and self.rect.contains(s.x, s.y, self.pad if self._enter_ms is not None else 0)
-        if inside:
+        if self._fired:
+            if not s.valid:
+                return 1.0, False
+            if self.rect.contains(s.x, s.y, self.pad):
+                self._out_since_ms = None
+            elif self._out_since_ms is None:
+                self._out_since_ms = s.t_ms
+            elif s.t_ms - self._out_since_ms >= self.rearm_ms:
+                self._reset()
+                return 0.0, False
+            return 1.0, False
+
+        if not s.valid:
+            if self._last_in_ms is not None and s.t_ms - self._last_in_ms > self.lost_cancel_ms:
+                self._reset()
+        elif self.rect.contains(s.x, s.y, self.pad if self._enter_ms is not None else 0):
             if self._enter_ms is None:
                 self._enter_ms = s.t_ms
             self._last_in_ms = s.t_ms
-        elif self._enter_ms is not None and self._last_in_ms is not None and s.t_ms - self._last_in_ms > self.grace_ms:
-            self._enter_ms = self._last_in_ms = None
-            self._fired = False
+        elif self._last_in_ms is not None and s.t_ms - self._last_in_ms > self.grace_ms:
+            self._reset()
+
         if self._enter_ms is None:
             return 0.0, False
         progress = min(1.0, (s.t_ms - self._enter_ms) / self.dwell_ms)
-        if progress >= 1.0 and not self._fired:
+        if progress >= 1.0:
             self._fired = True
+            self._out_since_ms = None
             return 1.0, True
         return progress, False

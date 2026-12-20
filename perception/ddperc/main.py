@@ -142,9 +142,11 @@ def main(argv: list[str] | None = None) -> None:
                         bus.emit("dwell", target=dwell.name)
                     elif progress > 0 and abs(progress - last_progress) >= 0.1:
                         bus.emit("dwell_progress", target=dwell.name, p=round(progress, 2))
+                    elif progress == 0 and last_progress >= 1.0:
+                        bus.emit("dwell_rearmed", target=dwell.name)
                     elif progress == 0 and last_progress > 0:
                         bus.emit("dwell_cancel", target=dwell.name)
-                    last_progress = progress if not fired else 0.0
+                    last_progress = progress
             if a.preview:
                 from .preview import draw
 
