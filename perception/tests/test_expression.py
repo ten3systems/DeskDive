@@ -46,8 +46,8 @@ def test_named_expressions_then_back_to_neutral():
     states = [s for _, s, _ in evs]
     assert states == ["smiling", "neutral", "brows down", "neutral", "brows raised", "neutral", "looking away", "neutral"], evs
     readings = {s: r for _, s, r in evs}
-    assert readings["smiling"] == "amused" and readings["brows down"] == "concentrating"
-    assert readings["brows raised"] == "surprised" and readings["looking away"] == "thinking"
+    assert readings["smiling"] == "amused or agreeing"
+    assert all(r is None for s, r in readings.items() if s != "smiling")  # his labels don't back any other guess
     # shown within ~0.5 s of onset, cleared within ~1 s of the end
     first = evs[0][0]
     assert 15.2 <= first <= 15.6

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .intent import FaceSignals
-from .reactions import GROUPS, propose
+from .reactions import GROUPS
 
 STATE_NAMES = {
     "smile": "smiling",
@@ -26,6 +26,11 @@ STATE_NAMES = {
     "brow_asym": "one brow raised",
     "look_away": "looking away",
 }
+
+# What a state means, kept only where Dave's own labels back it up (75 moments from one
+# recording, 2026-12-20): he called 22 of the 31 moments shown as smiling amused or
+# agreeing. No other state had a majority meaning, so those are reported without a guess.
+READINGS = {"smiling": ("amused or agreeing", 0.71)}
 
 
 def frame_signals(blend: dict, yaw_rel: float) -> dict[str, float]:
@@ -148,7 +153,7 @@ class ExpressionTracker:
         if shown:
             self._quiet_since = None
             top = max(shown, key=shown.get)
-            reading, conf, _ = propose(shown, talking)
+            reading, conf = READINGS.get(STATE_NAMES[top], (None, 0.0))
             # keep the named state stable while the same groups are showing
             key = (STATE_NAMES[top], tuple(sorted(shown)), reading)
             if key != self._key:
