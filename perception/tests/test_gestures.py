@@ -106,3 +106,16 @@ def test_palm_sample_open_vs_fist():
         fist[tip] = (lm[mcp][0], 0.75)
     assert palm_sample(0, open_).open is True
     assert palm_sample(0, fist).open is False
+
+
+def test_hand_gestures_suppressed_while_talking():
+    g = HandGestures()
+    out = []
+    for i in range(60):
+        t = i * 66
+        s = t / 1000
+        p = (0.3 + 0.8 * (s - 0.5), 0.5) if 0.5 <= s < 1.0 else None
+        ev = g.push(t, None if p is None else HandSample(t, p[0], p[1], True), suppressed=True)
+        if ev:
+            out.append(ev.gesture)
+    assert out == []

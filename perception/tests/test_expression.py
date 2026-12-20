@@ -67,3 +67,13 @@ def test_long_smile_is_not_absorbed_into_baseline():
 def test_face_lost_then_back():
     evs = run(30, absent=[(15, 18)])
     assert [s for _, s, _ in evs] == ["no face", "neutral"], evs
+
+
+ASYM = {"browOuterUpLeft": 0.5}
+
+
+def test_one_brow_ignored_while_talking_or_turned():
+    # same asymmetric brow, once with a head turn, once still and frontal
+    evs = run(60, [(20, 2, dict(ASYM, yaw=25)), (40, 2, ASYM)])
+    assert any(s == "one brow raised" and 40 <= t < 43 for t, s, _ in evs), evs
+    assert not any(s == "one brow raised" and 20 <= t < 23 for t, s, _ in evs), evs

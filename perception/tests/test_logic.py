@@ -286,10 +286,21 @@ def test_dictate_times_out_without_speech():
 def test_dictate_closes_on_other_voices_after_first_speech():
     g = MicGate()
     g.dictate(0)
-    # podcast audible the whole time, your face visible and still
+    # podcast audible the whole time, your face visible and still: it neither
+    # closes the dictation early nor keeps it open past the wait
     evs = simulate(g, 20000, lambda t: 0.0, lambda t: True)
-    assert evs and evs[-1][1] == Gate.CLOSED
-    assert evs[-1][0] < 3000, evs
+    assert [(s, r) for _, s, r in evs] == [(Gate.CLOSED, "dictate_timeout")], evs
+    assert 5000 <= evs[0][0] <= 5100
+
+
+def test_dictate_podcast_then_you_speak():
+    g = MicGate()
+    g.dictate(0)
+    # podcast from the start, you start at 2 s and stop at 4 s; the podcast goes on
+    evs = simulate(g, 20000, talking(2000, 4000), lambda t: True)
+    closed = [t for t, s, _ in evs if s == Gate.CLOSED]
+    assert all(t >= 4000 for t, _, _ in evs), evs
+    assert closed and closed[0] < 6000, evs
 
 
 def test_dictate_you_talk_then_podcast_continues():

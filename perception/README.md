@@ -197,11 +197,15 @@ Override the map with `--gestures map.json` (`{"nod": "pause_resume", "shake": n
 are the menu ids (`mute`, `pause_resume`, `stop`) plus the four above. A gesture never sends a
 free-text command and never answers a DeskDive Confirm.
 
-In DeskDive, `scroll_*` becomes a normal `scroll` action at the point you're looking at (5 wheel
-ticks), submitted through the Gate and the platform input backend, which on Wayland is the
-shared hands layer. `workspace_*` uses the compositor's own IPC: `niri msg action
-focus-workspace-down/up`, `hyprctl dispatch workspace e+1/e-1`, or `xdotool set_desktop
---relative` on X11.
+Head and hand gestures are both ignored while you're talking or have moved your mouth in the
+last 1.5 s (people nod and gesture mid-sentence).
+
+In DeskDive every gesture action goes through the Gate, so dry-run and step-confirm hold them
+like any other action. `scroll_*` is a `scroll` action at the point you're looking at (5 wheel
+ticks); `workspace_*` is a `key` action with your workspace chord: niri's default
+`super+pagedown` / `super+pageup` under niri, otherwise set `DESKDIVE_PERCEPTION_WORKSPACE_NEXT`
+and `_PREV` (e.g. `super+ctrl+right`). Both reach the desktop through the platform input
+backend, which on Wayland is the shared hands layer.
 
 ## DeskDive side (Rust, feature `perception`)
 

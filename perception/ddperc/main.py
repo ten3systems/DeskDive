@@ -157,11 +157,11 @@ def main(argv: list[str] | None = None) -> None:
                 head.update(f.t_ms, f.yaw, f.pitch)
                 on_gate(gate.on_face(f))
                 if head_g:
-                    gev = head_g.push(f.t_ms, f.yaw, f.pitch, f.present, suppressed=gate.releasing)
+                    gev = head_g.push(f.t_ms, f.yaw, f.pitch, f.present, suppressed=gate.talking_recently(f.t_ms))
                     if gev:
                         bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
                 if expr:
-                    xev = expr.push(f, talking=gate.releasing)
+                    xev = expr.push(f, talking=gate.talking_recently(f.t_ms))
                     if xev:
                         bus.emit("expression", sticky="expression", **xev.fields())
                 if flog:
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> None:
             hand = face.latest_hand
             if hand_g and hand and hand[0] != last_hand_t:
                 last_hand_t = hand[0]
-                gev = hand_g.push(hand[0], hand[1])
+                gev = hand_g.push(hand[0], hand[1], suppressed=gate.talking_recently(hand[0]))
                 if gev:
                     bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
             if mic:

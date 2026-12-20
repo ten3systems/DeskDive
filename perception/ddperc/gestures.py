@@ -218,8 +218,9 @@ class HandGestures:
         self._hold_since = 0
         self._hold_fired = False
 
-    def push(self, t_ms: int, s: Optional[HandSample]) -> Optional[GestureEvent]:
-        if s is None:
+    def push(self, t_ms: int, s: Optional[HandSample], suppressed: bool = False) -> Optional[GestureEvent]:
+        """suppressed: you're talking, and people move their hands when they talk."""
+        if s is None or suppressed:
             self._hist.clear()
             self._hold_name, self._hold_fired = "", False
             return None

@@ -154,12 +154,14 @@ class MicGate:
         usual, or a podcast would keep a dictation open indefinitely."""
         return self._forced or (self._dictate and not self._dictate_heard)
 
-    def _attributed(self, t_ms: int) -> bool:
-        if self._exempt or self.mouth_active(t_ms):
-            return True
-        # Dictating while out of the camera's view: no face to check against,
-        # bounded by dictate_max_ms.
-        return self._dictate and not self._face_present
+    def _own_speech(self, t_ms: int) -> bool:
+        """Speech that is attributable to you: your mouth is moving, or you're
+        dictating out of the camera's view (bounded by dictate_max_ms)."""
+        return self.mouth_active(t_ms) or (self._dictate and not self._face_present)
+
+    def talking_recently(self, t_ms: int, within_ms: int = 1500) -> bool:
+        """You've been speaking or moving your mouth lately (gestures are ignored then)."""
+        return self.releasing or t_ms - self._last_mouth_ms <= within_ms
 
     def _dictate_capped(self, t_ms: int) -> Optional[GateEvent]:
         if self._dictate and self.state != Gate.CLOSED and t_ms - self._dictate_start_ms > self.cfg.dictate_max_ms:
@@ -205,15 +207,19 @@ class MicGate:
         capped = self._dictate_capped(t_ms)
         if capped:
             return capped
-        mine = speech and self._attributed(t_ms)
+        own = speech and self._own_speech(t_ms)
+        mine = speech and (self._forced or own)
+        if self._dictate and not self._dictate_heard:
+            # Until your own speech starts, stay open whatever else is audible
+            # (a podcast must neither close nor extend the dictation).
+            if own:
+                self._dictate_heard = True
+            elif self.state == Gate.OPEN:
+                if t_ms - self._since_ms > self.cfg.dictate_wait_ms:
+                    return self._to(t_ms, Gate.CLOSED, "dictate_timeout")
+                return None
         if mine:
             self._last_speech_ms = t_ms
-            if self._dictate:
-                self._dictate_heard = True
-        if self._dictate and not self._dictate_heard and self.state == Gate.OPEN:
-            if t_ms - self._since_ms > self.cfg.dictate_wait_ms:
-                return self._to(t_ms, Gate.CLOSED, "dictate_timeout")
-            return None
         st = self.state
         if st == Gate.ARMED:
             if mine:

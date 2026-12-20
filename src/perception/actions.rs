@@ -10,8 +10,8 @@
 //! - `scroll_up` / `scroll_down` are submitted as a DeskDive `scroll` action at
 //!   the point you're looking at, so they pass the Gate and the platform input
 //!   backend (the shared hands layer on Wayland) like any other action.
-//! - `workspace_next` / `workspace_prev` ask the compositor over its own IPC
-//!   (niri, Hyprland) or EWMH on X11. That is not input injection.
+//! - `workspace_next` / `workspace_prev` are submitted as a `key` action with
+//!   your workspace chord, through the same Gate (so dry-run holds them too).
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{PerceptionEvent, PerceptionHandle};
@@ -50,61 +50,71 @@ pub(super) fn action_for(id: &str, command: Option<&str>) -> MenuAction {
     }
 }
 
-/// Compositor command that moves `dir` workspaces, for the running session.
-pub(super) fn workspace_command(
+/// Key chord that moves `dir` workspaces. `DESKDIVE_PERCEPTION_WORKSPACE_NEXT` /
+/// `_PREV` (e.g. `super+pagedown`) override; niri's default binds are used
+/// under niri. Elsewhere there is no safe default, so it must be configured.
+pub(super) fn workspace_chord(
     dir: i32,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
-    let v = |s: &[&str]| Some(s.iter().map(|x| x.to_string()).collect());
-    if env("NIRI_SOCKET").is_some() {
-        // niri workspaces stack vertically: "next" is down.
-        return v(&[
-            "niri",
-            "msg",
-            "action",
+    let key = if dir > 0 {
+        "DESKDIVE_PERCEPTION_WORKSPACE_NEXT"
+    } else {
+        "DESKDIVE_PERCEPTION_WORKSPACE_PREV"
+    };
+    let chord = env(key).or_else(|| {
+        env("NIRI_SOCKET").map(|_| {
             if dir > 0 {
-                "focus-workspace-down"
+                "super+pagedown"
             } else {
-                "focus-workspace-up"
-            },
-        ]);
-    }
-    if env("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        return v(&[
-            "hyprctl",
-            "dispatch",
-            "workspace",
-            if dir > 0 { "e+1" } else { "e-1" },
-        ]);
-    }
-    if env("WAYLAND_DISPLAY").is_none() && env("DISPLAY").is_some() {
-        return v(&[
-            "xdotool",
-            "set_desktop",
-            "--relative",
-            "--",
-            if dir > 0 { "1" } else { "-1" },
-        ]);
-    }
-    None
+                "super+pageup"
+            }
+            .to_string()
+        })
+    })?;
+    let keys: Vec<String> = chord
+        .split('+')
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    (!keys.is_empty()).then_some(keys)
 }
 
-async fn switch_workspace(dir: i32) -> Result<(), String> {
-    let Some(cmd) = workspace_command(dir, |k| std::env::var(k).ok()) else {
-        return Err("no supported compositor (niri, Hyprland or X11) detected".into());
-    };
-    let status = tokio::process::Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .status()
+/// Submit one action through DeskDive's Gate (and so dry-run, step-confirm and
+/// the platform input backend), against a fresh observation.
+async fn submit_action(
+    control: &ControlHandle,
+    action: impl FnOnce(&crate::desktop::Observation) -> Action,
+) -> Result<(), String> {
+    let obs = control
+        .observe(CaptureRequest::default())
         .await
-        .map_err(|e| format!("{}: {e}", cmd[0]))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{} exited with {status}", cmd.join(" ")))
-    }
+        .map_err(|e| e.to_string())?;
+    let action = action(&obs);
+    let status = control.status().await.map_err(|e| e.to_string())?;
+    let envelope = Envelope {
+        session_id: status.session_id,
+        generation_id: status.generation_id,
+        scene_revision: status.scene_revision,
+        command_id: format!("perception-{}", status.next_seq),
+        seq: status.next_seq,
+        observation_id: Some(obs.observation_id),
+    };
+    let result = control
+        .submit(envelope, Update::Ready(action))
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::debug!("Perception action result: {result:?}");
+    Ok(())
+}
+
+async fn switch_workspace(control: &ControlHandle, dir: i32) -> Result<(), String> {
+    let Some(chord) = workspace_chord(dir, |k| std::env::var(k).ok()) else {
+        return Err(
+            "set DESKDIVE_PERCEPTION_WORKSPACE_NEXT/_PREV to your workspace key chords".into(),
+        );
+    };
+    submit_action(control, |_| Action::Key { chord }).await
 }
 
 /// Map a desktop point (from ddperc) into an observation's normalised space.
@@ -120,36 +130,19 @@ async fn scroll(
     perception: &PerceptionHandle,
     delta: i32,
 ) -> Result<(), String> {
-    let obs = control
-        .observe(CaptureRequest::default())
-        .await
-        .map_err(|e| e.to_string())?;
-    let target = perception
+    let gaze = perception
         .gaze()
-        .filter(|g| g.at.elapsed() <= std::time::Duration::from_secs(3))
-        .and_then(|g| norm_in(&obs.bounds, g.x, g.y))
-        .unwrap_or(NormPoint { x: 0.5, y: 0.5 });
-    let status = control.status().await.map_err(|e| e.to_string())?;
-    let envelope = Envelope {
-        session_id: status.session_id,
-        generation_id: status.generation_id,
-        scene_revision: status.scene_revision,
-        command_id: format!("perception-{}", status.next_seq),
-        seq: status.next_seq,
-        observation_id: Some(obs.observation_id),
-    };
-    let result = control
-        .submit(
-            envelope,
-            Update::Ready(Action::Scroll {
-                target: Target::Point(target),
-                delta,
-            }),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    tracing::debug!("Perception scroll {delta}: {result:?}");
-    Ok(())
+        .filter(|g| g.at.elapsed() <= std::time::Duration::from_secs(3));
+    submit_action(control, |obs| {
+        let target = gaze
+            .and_then(|g| norm_in(&obs.bounds, g.x, g.y))
+            .unwrap_or(NormPoint { x: 0.5, y: 0.5 });
+        Action::Scroll {
+            target: Target::Point(target),
+            delta,
+        }
+    })
+    .await
 }
 
 /// Run until the perception client stops.
@@ -197,7 +190,7 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     Ok(())
                 }
                 MenuAction::Workspace(dir) => {
-                    if let Err(e) = switch_workspace(dir).await {
+                    if let Err(e) = switch_workspace(&control, dir).await {
                         tracing::warn!("Perception workspace switch failed: {e}");
                     }
                     Ok(())
@@ -239,26 +232,37 @@ mod tests {
     }
 
     #[test]
-    fn workspace_commands_per_compositor() {
-        let env =
-            |set: &'static [&'static str]| move |k: &str| set.contains(&k).then(|| "x".to_string());
+    fn workspace_chords() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                set.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
         assert_eq!(
-            workspace_command(1, env(&["NIRI_SOCKET", "WAYLAND_DISPLAY"]))
-                .unwrap()
-                .join(" "),
-            "niri msg action focus-workspace-down"
+            workspace_chord(1, env(&[("NIRI_SOCKET", "/s")])).unwrap(),
+            ["super", "pagedown"]
         );
         assert_eq!(
-            workspace_command(-1, env(&["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY"]))
-                .unwrap()
-                .join(" "),
-            "hyprctl dispatch workspace e-1"
+            workspace_chord(
+                -1,
+                env(&[
+                    ("NIRI_SOCKET", "/s"),
+                    ("DESKDIVE_PERCEPTION_WORKSPACE_PREV", "Ctrl+Alt+Left")
+                ])
+            )
+            .unwrap(),
+            ["ctrl", "alt", "left"]
         );
         assert_eq!(
-            workspace_command(1, env(&["DISPLAY"])).unwrap().join(" "),
-            "xdotool set_desktop --relative -- 1"
+            workspace_chord(1, env(&[("HYPRLAND_INSTANCE_SIGNATURE", "x")])),
+            None
         );
-        assert_eq!(workspace_command(1, env(&["WAYLAND_DISPLAY"])), None);
+        assert_eq!(
+            workspace_chord(1, env(&[("DESKDIVE_PERCEPTION_WORKSPACE_NEXT", " + ")])),
+            None
+        );
     }
 
     #[test]

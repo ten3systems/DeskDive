@@ -48,6 +48,10 @@ class ExpressionConfig:
     on_ms: int = 300             # a group must hold this long to show
     off_ms: int = 500            # neutral only after everything has been quiet this long
     lost_ms: int = 1000          # no face this long -> "no face"
+    # One-brow-raised fired during speech and head turns on TURBO (7x in a meeting,
+    # unprompted): the landmark model's brow asymmetry follows yaw and articulation.
+    asym_max_yaw: float = 10.0
+    asym_delta: float = 0.12
 
 
 @dataclass
@@ -113,13 +117,20 @@ class ExpressionTracker:
         self._last_t = t
         warm = t - self._t0 < self.cfg.warmup_ms
         self._yaw0 = self._ema(self._yaw0, f.yaw, dt, self.cfg.tau_warm_ms if warm else self.cfg.tau_ms)
-        sig = frame_signals(f.blend, f.yaw - self._yaw0)
+        yaw_rel = f.yaw - self._yaw0
+        sig = frame_signals(f.blend, yaw_rel)
         for name, g in self._g.items():
             x = sig[name]
             delta = x - g.mean
             g.z = delta / (1.25 * g.dev + 0.02)
             need = self.cfg.look_away_delta if name == "look_away" else self.cfg.min_delta
-            if not g.active and g.z >= self.cfg.z_on and delta >= need and not warm:
+            blocked = False
+            if name == "brow_asym":
+                need = self.cfg.asym_delta
+                blocked = talking or abs(yaw_rel) > self.cfg.asym_max_yaw
+                if blocked:
+                    g.active = g.shown = False
+            if not blocked and not g.active and g.z >= self.cfg.z_on and delta >= need and not warm:
                 g.active, g.since = True, t
             elif g.active and (g.z < self.cfg.z_off or delta < need / 2):
                 g.active = g.shown = False
