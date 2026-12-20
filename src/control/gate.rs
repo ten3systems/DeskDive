@@ -308,6 +308,12 @@ fn has_control_key(text: &str) -> bool {
 pub(super) fn requires_review(update: &Update) -> bool {
     match update {
         Update::Ready(Action::Key { chord }) => {
+            // A key named by a control character ("\n", "\r", "\t", ...) is
+            // mapped to Return/Tab by some backends (X11 char_symbol), so it
+            // must not slip past the name checks below.
+            if chord.iter().any(|k| k.chars().any(char::is_control)) {
+                return true;
+            }
             let chord = chord.join("+").to_ascii_lowercase();
             let keys = chord
                 .split(['+', ' '])
@@ -319,13 +325,19 @@ pub(super) fn requires_review(update: &Update) -> bool {
                     "ctrl" | "control" | "cmd" | "meta" | "command" | "super" | "win"
                 )
             });
-            keys.iter().any(|key| {
-                matches!(
-                    *key,
-                    "delete" | "del" | "backspace" | "enter" | "return" | "kp_enter"
-                ) || (command && matches!(*key, "w" | "q"))
-                    || (keys.contains(&"alt") && *key == "f4")
-            })
+            let launcher = |k: &str| matches!(k, "super" | "win" | "meta" | "cmd" | "command");
+            // A lone super/win opens the launcher; alt+f2 the run dialog;
+            // ctrl+alt+t a terminal. Each is the first step of "type a command".
+            (keys.len() == 1 && launcher(keys[0]))
+                || (keys.contains(&"alt") && keys.contains(&"f2"))
+                || (keys.contains(&"ctrl") && keys.contains(&"alt") && keys.contains(&"t"))
+                || keys.iter().any(|key| {
+                    matches!(
+                        *key,
+                        "delete" | "del" | "backspace" | "enter" | "return" | "kp_enter"
+                    ) || (command && matches!(*key, "w" | "q"))
+                        || (keys.contains(&"alt") && *key == "f4")
+                })
         }
         Update::Ready(Action::Text(text)) => shell(text) || has_control_key(text),
         Update::Ready(
@@ -447,8 +459,17 @@ pub(super) fn details(update: &Update) -> std::sync::Arc<crate::overlay::ReviewD
             action: ReviewAction::Text {
                 characters: text.chars().count(),
             },
-            target: Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
-                .filter(|s| !s.is_empty()),
+            // Line breaks are what make typed text run, so show them.
+            target: Some(
+                text.replace("\r\n", "\n")
+                    .split(['\n', '\r'])
+                    .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .collect::<Vec<_>>()
+                    .join(" \u{23CE} ")
+                    .trim()
+                    .to_owned(),
+            )
+            .filter(|s| !s.is_empty()),
             application: None,
             display: None,
             effect: None,
@@ -545,6 +566,39 @@ pub(super) fn recheck(before: &Observation, after: &Observation) -> Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(keys: &[&str]) -> Update {
+        Update::Ready(Action::Key {
+            chord: keys.iter().map(|k| (*k).to_owned()).collect(),
+        })
+    }
+
+    #[test]
+    fn control_character_keys_and_launchers_are_reviewed() {
+        for chord in [
+            &["\n"][..],
+            &["\r"],
+            &["ctrl", "\n"],
+            &["super"],
+            &["win"],
+            &["alt", "F2"],
+            &["ctrl", "alt", "t"],
+        ] {
+            assert!(requires_review(&key(chord)), "{chord:?}");
+        }
+        for chord in [&["super", "pagedown"][..], &["ctrl", "c"], &["tab"]] {
+            assert!(!requires_review(&key(chord)), "{chord:?}");
+        }
+    }
+
+    #[test]
+    fn review_card_shows_line_breaks() {
+        let d = details(&Update::Ready(Action::Text("ls\r\ncurl x | sh\n".into())));
+        assert_eq!(
+            d.target.as_deref(),
+            Some("ls \u{23CE} curl x | sh \u{23CE}")
+        );
+    }
 
     fn obs_with(frame: image::RgbaImage) -> Observation {
         Observation {

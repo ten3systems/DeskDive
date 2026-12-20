@@ -25,8 +25,11 @@ impl ControlValidation {
         match update {
             Update::Ready(Action::Key { chord }) => {
                 for key in chord {
-                    if key == "\x08" {
-                        *key = "Backspace".into();
+                    match key.as_str() {
+                        "\x08" => *key = "Backspace".into(),
+                        "\n" | "\r" => *key = "Enter".into(),
+                        "\t" => *key = "Tab".into(),
+                        _ => {}
                     }
                 }
             }
