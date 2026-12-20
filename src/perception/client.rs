@@ -365,6 +365,12 @@ async fn read_stream(
                     since: Instant::now(),
                 }));
             }
+            // A speaker monitor is not a microphone: it would feed the PC's own sound in as speech.
+            PerceptionEvent::Mic {
+                source: Some(s), ..
+            } if s.ends_with(".monitor") => {
+                tracing::warn!("Perception microphone {s:?} is a speaker monitor; ignored");
+            }
             PerceptionEvent::Mic { source, .. } => {
                 mic.send_if_modified(|m| {
                     let changed = m != source;

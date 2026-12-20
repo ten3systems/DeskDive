@@ -15,7 +15,10 @@
 //! - `focus_window` (a wink, tsk and so on) focuses that window by id.
 //! - `workspace_next` / `workspace_prev` are submitted as a `key` action with
 //!   your workspace chord, through the same Gate (so dry-run holds them too).
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{
+    Receiver,
+    error::{RecvError, TryRecvError},
+};
 
 use super::{PerceptionEvent, PerceptionHandle};
 use crate::control::{
@@ -143,6 +146,9 @@ async fn scroll_at(
 
 /// Focus one window by its id, through the same Gate.
 async fn focus_window(control: &ControlHandle, id: String) -> Result<(), String> {
+    if !is_window_id(&id) {
+        return Err("not a window id".into());
+    }
     let (_, envelope) = fresh(control).await?;
     let focus = Update::SemanticAction {
         intent: "focus_window".into(),
@@ -206,6 +212,34 @@ pub(super) fn reading_target(
     over_column.or_else(|| norm_in(bounds, line.0, line.1))
 }
 
+/// Whatever arrived while an action ran is stale (a burst of scrolls) and is
+/// dropped, except a Stop, which must never be lost.
+async fn catch_up(events: &mut Receiver<PerceptionEvent>, control: &ControlHandle) {
+    let mut stop = false;
+    loop {
+        match events.try_recv() {
+            Ok(ev) => stop |= is_stop(&ev),
+            Err(TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    if stop && let Err(e) = control.stop().await {
+        tracing::warn!("Perception stop failed: {e}");
+    }
+}
+
+fn is_stop(ev: &PerceptionEvent) -> bool {
+    matches!(ev, PerceptionEvent::MenuSelect { id, command, .. }
+        if action_for(id, command.as_deref()) == MenuAction::Stop)
+}
+
+/// An X11 window id as ddperc sends it. Anything else (a title, say) is refused:
+/// the sidecar may name one window, not search for one.
+fn is_window_id(id: &str) -> bool {
+    id.strip_prefix("0x")
+        .is_some_and(|hex| u32::from_str_radix(hex, 16).is_ok())
+}
+
 /// Run until the perception client stops.
 pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) {
     tokio::spawn(async move {
@@ -234,14 +268,15 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 if let Err(e) = scrolled {
                     tracing::warn!("Reading scroll failed: {e}");
                 }
-                events = events.resubscribe();
+                catch_up(&mut events, &control).await;
                 continue;
             }
             if let PerceptionEvent::FocusWindow { id, by, .. } = ev {
-                tracing::info!("Perception: {by} -> focus {id}");
+                tracing::info!("Perception: {by:?} -> focus {id:?}");
                 if let Err(e) = focus_window(&control, id).await {
                     tracing::warn!("Window focus failed: {e}");
                 }
+                catch_up(&mut events, &control).await;
                 continue;
             }
             let (id, action) = match ev {
@@ -298,9 +333,7 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
             if let Err(e) = result {
                 tracing::warn!("Perception menu action {id} failed: {e}");
             }
-            // Whatever arrived while that action ran is stale (a late stop, a
-            // burst of scrolls); act only on what comes after it.
-            events = events.resubscribe();
+            catch_up(&mut events, &control).await;
         }
     });
 }
@@ -314,6 +347,26 @@ mod tests {
         assert_eq!(clamp_ticks(i32::MAX), MAX_SCROLL_TICKS);
         assert_eq!(clamp_ticks(i32::MIN), -MAX_SCROLL_TICKS);
         assert_eq!(clamp_ticks(-3), -3);
+    }
+
+    #[test]
+    fn focus_takes_only_window_ids() {
+        assert!(is_window_id("0x3a00007"));
+        for bad in ["Terminal", "-k", "0x", "0xzz", "12345", "0x1234567890"] {
+            assert!(!is_window_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_recognised_in_the_backlog() {
+        let pick = |id: &str| PerceptionEvent::MenuSelect {
+            t: 1,
+            id: id.into(),
+            label: String::new(),
+            command: None,
+        };
+        assert!(is_stop(&pick("stop")));
+        assert!(!is_stop(&pick("mute")));
     }
 
     #[test]

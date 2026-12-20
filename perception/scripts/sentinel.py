@@ -119,7 +119,8 @@ def listen(sock_path: Path, out: list[str], counts: Counter, lock: threading.Loc
                     with lock:
                         counts[kind] += 1
                         if kind not in NOISY:
-                            ev.pop("window", None)  # titles: keep them out of the prompt
+                            for k in ("window", "title", "app"):  # keep window names out of the prompt
+                                ev.pop(k, None)
                             out.append(f"[socket] {json.dumps(ev)[:300]}")
             with lock:
                 out.append("[socket] disconnected")

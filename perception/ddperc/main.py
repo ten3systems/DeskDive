@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--echo", action="store_true", help="also print events to stdout")
     a = ap.parse_args(argv)
+    os.umask(0o077)  # utterances and feature logs are personal
 
     sw, sh = (int(v) for v in a.screen.lower().split("x"))
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ddperc"

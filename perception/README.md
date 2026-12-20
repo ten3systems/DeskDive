@@ -80,14 +80,16 @@ still written (`"truncated": true` on its event).
 | `utterance` | `path` (WAV, 16 kHz mono) |
 | `utterance_discarded` | `reason` (held audio dropped at verify) |
 | `fixation`, `fixation_end` | `x`, `y`, `ms` |
-| `companion` (sticky) | `sprite`, `zone`, `screen` |
+| `companion` (sticky) | `sprite`, `zone`, `screen`, `hints` |
 | `gaze` (30 Hz, `--gaze-hz`) | `x`, `y`, `valid` |
 | `expression` (sticky) | `state` (`neutral`, `no face`, `smiling`, `brows down`, ...), `groups` (robust z), `reading`, `confidence`, `talking` |
 | `heartbeat` | `gate` (every 250 ms) |
-| `gesture` | `gesture`, `intent` (or null), plus `dist`/`ms`/`score` |
+| `gesture` | `gesture`, `intent` (or null), plus `dist`/`ms`/`top` (highest point of the hand, 0 = top of the frame)/`score` |
 | `fixation` / `gaze_window` (sticky) | `x`, `y`, `window` / `window`, `x`, `y`, `source` |
-| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `page` (`main`, `settings`, `timing`, `mic` or `question`; re-sent when the page changes), `title` (the question), `petals` [{id,label,rect,label_rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
-| `menu_answer` | `id`, `yes`, `by` (`nod`, `shake`, `gaze` or `timeout`) |
+| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `page` (`main`, `settings`, `timing`, `mic`, `focus` or `question`; re-sent when the page changes), `title` (the question), `hint`, `petals` [{id,label,rect,label_rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
+| `menu_answer` | `id`, `yes`, `by` (`nod`, `shake`, `gaze`, `swipe_left` or `timeout`) |
+| `focus_window` | `id`, `app`, `title`, `by` (`wink`, `click`, `blink` or `brows`) |
+| `reading` (sticky) / `reading_scroll` | `on`, `by` / `ticks`, `x`, `y`, `area` |
 | `mic` (sticky) | `source` (PulseAudio name, null = system default), `label` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 
@@ -107,9 +109,11 @@ dark LEDs on Linux are expected until the bridge is running.
 Look at the companion for 0.9 s and a fly-out menu opens, fanned into the screen. Each
 item has a label and, further out on a connecting line, a round petal. Reading a label
 never picks anything; look at its petal for 0.9 s to pick it (a blink doesn't reset it).
-Look away for 700 ms, or do nothing for 15 s, to cancel.
+Swipe left (with `--hands`), look away for 700 ms, or do nothing for 15 s, to cancel. While
+the menu is open, hand gestures only work the menu, and a soft spot shows where you're
+looking. It follows slowly on purpose, so your eyes' small jumps never show.
 
-The last item, Settings, has two pages:
+The last item, Settings, has:
 
 - **Timing** makes opening and picking slower or faster in 0.2 s steps, from 0.3 to 2.5 s.
   One look is one step: look away from the petal and back for the next. Changes apply while
@@ -117,6 +121,8 @@ The last item, Settings, has two pages:
 - **Microphone** lists the PulseAudio/PipeWire inputs, four at a time (More, or a flick up
   with `--hands`, shows the rest). After a yes, both ddperc and DeskDive listen to it,
   whatever the system default is. If it isn't connected at start, both use the default.
+- **Window focus** switches each way to focus a window on or off (see "Focusing a window").
+- **Hints** turns the lines of on-screen help, and the notes saying what a gesture did, on or off.
 
 Questions are answered by a small nod (yes) or head shake (no), or by looking at Yes or No.
 No answer within 15 s counts as no. The nod and shake detector used here is looser than the
@@ -154,6 +160,31 @@ Needs PyGObject + GTK 3 (`python3-gi gir1.2-gtk-3.0`); on Wayland also
 override-redirect window. Run it with a Python that can import `gi` (system Python, or a
 venv made with `--system-site-packages`). ddperc replays the companion position, gate
 state and an open menu to late joiners, so start order doesn't matter.
+
+## Reading mode
+
+After about four lines read left to right in one window, a question offers to scroll for
+you; it goes away after 8 s, and a no lasts for that window until ddperc restarts. You can
+also start and stop it from the menu. While it's on, finishing a line in the lower part of
+the window and moving to the next one sends `reading_scroll`, and DeskDive scrolls that
+window one tick. Looking away stops it; two minutes without reading turns it off. It needs
+the window lookup (so not with `--no-windows`) and can't tell whether a window scrolls.
+The first scroll moves the mouse pointer onto the text unless it's already there.
+
+## Focusing a window
+
+Look at a window, then ask. DeskDive focuses the one you were looking at just before (X11
+only, with `wmctrl`); nothing happens if it already has focus, the menu is open, or you're talking.
+
+| trigger | how | at start | fired unasked (8.6 min of tests / 32 min meeting) |
+|---|---|---|---|
+| Wink | one eye shut 0.2-1.2 s, head level; the tracker must still see the other | on | 0 / 25 |
+| Tsk tsk | two tongue clicks 0.12-0.6 s apart, in a quiet moment, no key or mouse press near them (X11 only) | on | no recording to check |
+| Double blink | two slow blinks (0.12 s or more each) close together | off | 1 / 12 |
+| Raise brows | held 0.9 s | off | about 1.3 / 2 a minute |
+
+The counts leave out the rule that the window must not have focus already, and for the wink
+that the tracker still sees an eye, so live numbers should be lower.
 
 ## Which window you're looking at
 
@@ -207,7 +238,7 @@ need `--hands`, which runs MediaPipe's Gesture Recognizer on every second webcam
 | gesture | how | default intent |
 |---|---|---|
 | `nod` / `shake` | 3 quick legs of >= 6 / 8 deg (one glance or one nod is only 2), other axis steady; ignored while you're talking | none (report only) |
-| `swipe_left` / `swipe_right` | one sideways stroke of an open hand (8% / 10% of the frame or more) after the hand was still or out of view; the next 1.5 s are ignored | `workspace_prev` / `workspace_next` |
+| `swipe_left` / `swipe_right` | one sideways stroke of an open hand (8% / 10% of the frame or more) within 0.65 s, after the hand was still or out of view, and raised above the bottom fifth of the frame; the next 1.5 s are ignored | `workspace_prev` / `workspace_next` |
 | `flick_up` | hand goes up 18% of the frame or more and straight back down | `scroll_up` |
 | `flick_down` | not detected yet: it shows in the fingers, not in where the palm goes | `scroll_down` |
 | `thumb_up` / `thumb_down` / `open_palm` | held still for 600 ms | none |
