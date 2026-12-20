@@ -80,6 +80,9 @@ still written (`"truncated": true` on its event).
 | `utterance` | `path` (WAV, 16 kHz mono) |
 | `utterance_discarded` | `reason` (held audio dropped at verify) |
 | `fixation`, `fixation_end` | `x`, `y`, `ms` |
+| `companion` (sticky) | `sprite`, `zone`, `screen` |
+| `gaze` (30 Hz, `--gaze-hz`) | `x`, `y`, `valid` |
+| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `petals` [{id,label,rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 
 ## Tobii 4C
@@ -100,6 +103,37 @@ gaze, so dark LEDs on Linux are expected until Talon (or an engine) is running.
 "no gaze" frames (exactly 0,0) are dropped, so losing tracking marks gaze invalid
 after 150 ms instead of jumping to the top-left corner.
 
+## Radial menu and overlay
+
+Look at the companion for 400 ms and a fly-out menu opens, fanned into the screen.
+Look at a petal for 450 ms to pick it (a blink doesn't reset it); look away for 700 ms,
+or wait 8 s, to cancel. Default items: Dictate (opens the mic once, no face check, closes
+when you stop talking), Mute, Pause / resume, Stop. Custom items via `--menu menu.json`:
+
+```json
+{"items": [{"id": "dictate", "label": "Dictate"},
+           {"id": "notes", "label": "Notes", "command": "open my notes app"}],
+ "petal": 190, "radius": 300, "petal_dwell_ms": 450}
+```
+
+An item with `command` is sent to DeskDive as a command, so it goes through the Brain and
+the local Confirm gate like a spoken one. ddperc only emits events; DeskDive acts on
+`menu_select`.
+
+The overlay draws the companion dot (coloured by gate state: grey closed, amber armed,
+cyan verify, green open), the dwell ring, the menu and optionally a gaze dot. It is
+click-through and display-only:
+
+```sh
+ddperc-overlay [--show-gaze]
+```
+
+Needs PyGObject + GTK 3 (`python3-gi gir1.2-gtk-3.0`); on Wayland also
+`gir1.2-gtklayershell-0.1` (wlr-layer-shell: niri, Hyprland, Sway). On X11 it uses an
+override-redirect window. Run it with a Python that can import `gi` (system Python, or a
+venv made with `--system-site-packages`). ddperc replays the companion position, gate
+state and an open menu to late joiners, so start order doesn't matter.
+
 ## DeskDive side (Rust, feature `perception`)
 
 ```sh
@@ -112,3 +146,6 @@ microphone: the Speech role gets silence unless ddperc's gate is `open`/`hold`. 
 `verify` audio is held, then released on `open` or dropped on `closed`. If ddperc
 isn't running or the socket drops, the gate stays closed (fail closed); DeskDive
 reconnects with backoff. Pre-roll: `DESKDIVE_PERCEPTION_PREROLL_MS` (default 2000).
+
+Menu selections: `mute` toggles DeskDive's mute, `pause_resume` pauses or resumes,
+`stop` is the HUD Stop (ends the session), items with `command` are sent as commands.

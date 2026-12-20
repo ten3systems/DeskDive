@@ -79,6 +79,22 @@ pub enum PerceptionEvent {
         t: i64,
         target: String,
     },
+    MenuOpen {
+        t: i64,
+    },
+    MenuSelect {
+        t: i64,
+        id: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        command: Option<String>,
+    },
+    MenuClose {
+        t: i64,
+        #[serde(default)]
+        reason: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -121,5 +137,14 @@ mod tests {
             Some(PerceptionEvent::Other)
         );
         assert_eq!(PerceptionEvent::parse("not json"), None);
+        let m = PerceptionEvent::parse(
+            r#"{"t":4,"type":"menu_select","id":"x","label":"X","command":"open notes"}"#,
+        );
+        assert!(
+            matches!(m, Some(PerceptionEvent::MenuSelect { id, command: Some(c), .. }) if id == "x" && c == "open notes")
+        );
+        let o =
+            PerceptionEvent::parse(r#"{"t":4,"type":"menu_open","anchor":[1,2,3,4],"petals":[]}"#);
+        assert!(matches!(o, Some(PerceptionEvent::MenuOpen { .. })));
     }
 }

@@ -15,6 +15,7 @@ from pathlib import Path
 from .events import EventBus
 from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
+from .menu import MenuConfig, RadialMenu
 
 TICK_S = 1 / 60
 FACE_EMIT_MS = 100
@@ -35,6 +36,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--gaze-correction", type=Path, help="JSON polynomial correction for tobiifree gaze (local, per rig/person)")
     ap.add_argument("--activation-px", type=int, default=240,
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
+    ap.add_argument("--menu", type=Path, help="radial menu items/layout JSON (default: dictate, mute, pause/resume, stop)")
+    ap.add_argument("--no-menu", action="store_true", help="companion dwell only emits `dwell`, no fly-out")
+    ap.add_argument("--gaze-hz", type=int, default=30, help="rate of `gaze` events for the overlay's gaze dot (0 = off)")
     ap.add_argument("--dwell-ms", type=int, default=400)
     ap.add_argument("--arm-threshold", type=float, default=IntentConfig.arm_threshold, help="speak-intent score that arms the mic gate")
     ap.add_argument("--verify-jaw", type=float, default=IntentConfig.verify_jaw,
@@ -89,6 +93,10 @@ def main(argv: list[str] | None = None) -> None:
     fix = FixationDetector()
     activation = companion.grown_to(a.activation_px)
     dwell = DwellTarget("companion", activation, dwell_ms=a.dwell_ms)
+    menu = None if a.no_menu else RadialMenu(MenuConfig.load(a.menu) if a.menu else MenuConfig(), activation, (sw, sh))
+    last_gaze_emit = 0
+    bus.emit("companion", sticky="companion", sprite=[companion.x, companion.y, companion.w, companion.h],
+             zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh])
     flog = a.feature_log.open("a") if a.feature_log else None
 
     last_face_t = -1
@@ -99,7 +107,7 @@ def main(argv: list[str] | None = None) -> None:
     def on_gate(ev) -> None:
         if ev is None:
             return
-        bus.emit("gate", state=ev.state.value, prev=ev.prev.value, reason=ev.reason, score=round(gate.score, 3))
+        bus.emit("gate", sticky="gate", state=ev.state.value, prev=ev.prev.value, reason=ev.reason, score=round(gate.score, 3))
         if mic and ev.state in (Gate.VERIFY, Gate.OPEN) and ev.prev in (Gate.ARMED, Gate.CLOSED):
             mic.begin_utterance()  # VERIFY: captured with pre-roll, held back until jaw confirms
         if mic and ev.state == Gate.CLOSED and ev.prev == Gate.VERIFY:
@@ -145,16 +153,34 @@ def main(argv: list[str] | None = None) -> None:
                         bus.emit("fixation_end", x=round(ended.x), y=round(ended.y), ms=ended.duration_ms)
                     if started:
                         bus.emit("fixation", x=round(started.x), y=round(started.y))
-                    progress, fired = dwell.push(s)
-                    if fired:
-                        bus.emit("dwell", target=dwell.name)
-                    elif progress > 0 and abs(progress - last_progress) >= 0.1:
-                        bus.emit("dwell_progress", target=dwell.name, p=round(progress, 2))
-                    elif progress == 0 and last_progress >= 1.0:
-                        bus.emit("dwell_rearmed", target=dwell.name)
-                    elif progress == 0 and last_progress > 0:
-                        bus.emit("dwell_cancel", target=dwell.name)
-                    last_progress = progress
+                    if a.gaze_hz and now - last_gaze_emit >= 1000 // a.gaze_hz:
+                        last_gaze_emit = now
+                        bus.emit("gaze", x=round(s.x), y=round(s.y), valid=s.valid)
+                    if menu and menu.is_open:
+                        for mev in menu.push(s):
+                            if mev.type == "menu_close":
+                                bus.emit("menu_close", sticky="menu", **mev.fields)
+                            else:
+                                bus.emit(mev.type, **mev.fields)
+                            if mev.type == "menu_select" and mev.fields["id"] == "dictate":
+                                on_gate(gate.dictate(now))
+                        continue_dwell = False
+                    else:
+                        continue_dwell = True
+                    if continue_dwell:
+                        progress, fired = dwell.push(s)
+                        if fired:
+                            bus.emit("dwell", target=dwell.name)
+                            if menu:
+                                mev = menu.open(now)
+                                bus.emit(mev.type, sticky="menu", **mev.fields)
+                        elif progress > 0 and abs(progress - last_progress) >= 0.1:
+                            bus.emit("dwell_progress", target=dwell.name, p=round(progress, 2))
+                        elif progress == 0 and last_progress >= 1.0:
+                            bus.emit("dwell_rearmed", target=dwell.name)
+                        elif progress == 0 and last_progress > 0:
+                            bus.emit("dwell_cancel", target=dwell.name)
+                        last_progress = progress
             if a.preview:
                 from .preview import draw
 

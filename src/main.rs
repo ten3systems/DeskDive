@@ -319,6 +319,10 @@ async fn launch(
         runtime,
     )
     .await?;
+    #[cfg(feature = "perception")]
+    if let Some(perception) = deskdive::perception::shared() {
+        deskdive::perception::spawn_menu_actions(perception, control.clone());
+    }
     // Standalone sessions use the same panel dispatcher and guarded mode
     // changes as the daemon, without binding IPC or hosting external agents.
     if !resident {

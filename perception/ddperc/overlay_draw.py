@@ -1,0 +1,149 @@
+"""Pure cairo drawing for the perception overlay (testable without a display)."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Optional
+
+GATE_RGB = {
+    "closed": (0.55, 0.55, 0.58),
+    "armed": (1.0, 0.72, 0.2),
+    "verify": (0.2, 0.85, 0.85),
+    "open": (0.25, 0.85, 0.35),
+    "hold": (0.2, 0.65, 0.3),
+}
+
+
+@dataclass
+class OverlayState:
+    screen: tuple[int, int] = (1920, 1080)
+    sprite: Optional[tuple[int, int, int, int]] = None
+    zone: Optional[tuple[int, int, int, int]] = None
+    gate: str = "closed"
+    dwell: float = 0.0
+    petals: list[dict] = field(default_factory=list)  # {id,label,rect,p}
+    gaze: Optional[tuple[int, int, bool]] = None
+    show_gaze: bool = False
+    flash: Optional[str] = None  # label of the petal just selected
+
+    def apply(self, ev: dict) -> bool:
+        """Update from one ddperc event; returns True if a redraw is needed."""
+        t = ev.get("type")
+        if t == "companion":
+            self.sprite, self.zone = tuple(ev["sprite"]), tuple(ev["zone"])
+            self.screen = tuple(ev.get("screen", self.screen))
+        elif t == "gate":
+            self.gate = ev.get("state", "closed")
+        elif t == "dwell_progress":
+            self.dwell = float(ev.get("p", 0))
+        elif t in ("dwell_cancel", "dwell_rearmed"):
+            self.dwell = 0.0
+        elif t == "dwell":
+            self.dwell = 1.0
+        elif t == "menu_open":
+            self.petals = [dict(p, p=0.0) for p in ev.get("petals", [])]
+            self.flash = None
+        elif t == "menu_hover":
+            for p in self.petals:
+                if p["id"] == ev.get("id"):
+                    p["p"] = float(ev.get("p", 0))
+        elif t == "menu_select":
+            self.flash = ev.get("label")
+        elif t == "menu_close":
+            self.petals, self.dwell = [], 0.0
+        elif t == "gaze":
+            if not self.show_gaze:
+                return False
+            self.gaze = (int(ev["x"]), int(ev["y"]), bool(ev.get("valid", True)))
+        else:
+            return False
+        return True
+
+
+def _rounded(ctx, x, y, w, h, r):
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    ctx.close_path()
+
+
+def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
+    """Draw in screen coordinates; `origin` is this surface's top-left on screen."""
+    import cairo
+
+    ctx.save()
+    ctx.set_operator(cairo.OPERATOR_CLEAR)
+    ctx.paint()
+    ctx.set_operator(cairo.OPERATOR_OVER)
+    ctx.translate(-origin[0], -origin[1])
+
+    if st.sprite:
+        x, y, w, h = st.sprite
+        cx, cy, r = x + w / 2, y + h / 2, min(w, h) / 2 * 0.42
+        rgb = GATE_RGB.get(st.gate, GATE_RGB["closed"])
+        # soft halo while the mic is live
+        if st.gate in ("open", "hold", "verify"):
+            ctx.set_source_rgba(*rgb, 0.22)
+            ctx.arc(cx, cy, r * 2.0, 0, 2 * math.pi)
+            ctx.fill()
+        ctx.set_source_rgba(*rgb, 0.92)
+        ctx.arc(cx, cy, r, 0, 2 * math.pi)
+        ctx.fill()
+        ctx.set_source_rgba(1, 1, 1, 0.8)
+        ctx.set_line_width(2)
+        ctx.arc(cx, cy, r, 0, 2 * math.pi)
+        ctx.stroke()
+        if st.dwell > 0 and not st.petals:
+            ctx.set_source_rgba(1, 1, 1, 0.9)
+            ctx.set_line_width(4)
+            ctx.arc(cx, cy, r + 9, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, st.dwell))
+            ctx.stroke()
+
+    for p in st.petals:
+        x, y, w, h = p["rect"]
+        _rounded(ctx, x + 6, y + 6, w - 12, h - 12, 22)
+        ctx.set_source_rgba(0.08, 0.09, 0.11, 0.82)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(1, 1, 1, 0.35)
+        ctx.set_line_width(2)
+        ctx.stroke()
+        prog = float(p.get("p", 0))
+        if prog > 0:
+            _rounded(ctx, x + 6, y + 6, w - 12, h - 12, 22)
+            ctx.save()
+            ctx.clip()
+            ctx.set_source_rgba(0.25, 0.85, 0.35, 0.45)
+            ctx.rectangle(x, y + h - h * prog, w, h * prog)
+            ctx.fill()
+            ctx.restore()
+        ctx.set_source_rgba(1, 1, 1, 0.95)
+        ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(22)
+        label = p.get("label", p.get("id", ""))
+        ext = ctx.text_extents(label)
+        if ext.width > w - 28:
+            ctx.set_font_size(22 * (w - 28) / ext.width)
+            ext = ctx.text_extents(label)
+        ctx.move_to(x + w / 2 - ext.width / 2 - ext.x_bearing, y + h / 2 - ext.height / 2 - ext.y_bearing)
+        ctx.show_text(label)
+
+    if st.show_gaze and st.gaze:
+        gx, gy, ok = st.gaze
+        ctx.set_source_rgba(0.3, 1, 0.4, 0.55) if ok else ctx.set_source_rgba(1, 0.3, 0.3, 0.35)
+        ctx.arc(gx, gy, 10, 0, 2 * math.pi)
+        ctx.fill()
+    ctx.restore()
+
+
+def damage_rect(st: OverlayState) -> Optional[tuple[int, int, int, int]]:
+    """Bounding box of everything drawn (to size the surface's input/region hints)."""
+    rects = [r for r in ([st.sprite] if st.sprite else []) + [tuple(p["rect"]) for p in st.petals]]
+    if not rects:
+        return None
+    x0 = min(r[0] for r in rects) - 40
+    y0 = min(r[1] for r in rects) - 40
+    x1 = max(r[0] + r[2] for r in rects) + 40
+    y1 = max(r[1] + r[3] for r in rects) + 40
+    return x0, y0, x1 - x0, y1 - y0

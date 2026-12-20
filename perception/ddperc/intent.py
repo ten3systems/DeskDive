@@ -54,6 +54,7 @@ class IntentConfig:
     # within 700 ms, the two false opens (head turns) at 0.02. verify_ms=0 disables.
     verify_jaw: float = 0.08  # sweep on TURBO mic-215843 + mic-220524: 0.07-0.09 -> 0 false, 8/8 phrases
     verify_ms: int = 700
+    dictate_wait_ms: int = 5000  # one-shot dictation closes if no speech starts by then
 
 
 MOUTH_SHAPES = ("jawOpen", "mouthClose", "mouthFunnel", "mouthPucker", "mouthLowerDownLeft",
@@ -106,12 +107,16 @@ class MicGate:
         self._since_ms = 0
         self._last_speech_ms = 0
         self._forced = False
+        self._dictate = False  # one-shot open from the menu; ends on normal silence
+        self._dictate_heard = False
         self._prev_blend: Optional[Mapping[str, float]] = None
         self._last_mouth_ms = -10**9
         self.motion = 0.0
         self._verify_peak_jaw = 0.0
 
     def _to(self, t: int, s: Gate, reason: str) -> GateEvent:
+        if s == Gate.CLOSED:
+            self._dictate = self._dictate_heard = False
         ev = GateEvent(t, s, self.state, reason)
         self.state, self._since_ms = s, t
         return ev
@@ -125,6 +130,22 @@ class MicGate:
         if not on and self.state != Gate.CLOSED:
             return self._to(t_ms, Gate.CLOSED, "forced")
         return None
+
+    def dictate(self, t_ms: int) -> Optional[GateEvent]:
+        """One-shot open (radial menu "dictate"): skips the face checks, then
+        closes the normal way once you stop talking, or after dictate_wait_ms
+        if you never start."""
+        if self._forced:
+            return None
+        self._dictate, self._dictate_heard = True, False
+        if self.state in (Gate.OPEN, Gate.HOLD):
+            return None
+        self._last_speech_ms = t_ms
+        return self._to(t_ms, Gate.OPEN, "dictate")
+
+    @property
+    def _exempt(self) -> bool:
+        return self._forced or self._dictate
 
     def mouth_active(self, t_ms: int) -> bool:
         return t_ms - self._last_mouth_ms <= self.cfg.mouth_recent_ms
@@ -151,15 +172,21 @@ class MicGate:
             return self._to(f.t_ms, Gate.ARMED, f"score={self.score:.2f}")
         if self.state == Gate.VERIFY:
             return self._verify_step(f.t_ms)
-        if self.state in (Gate.OPEN, Gate.HOLD) and not self._forced and f.t_ms - self._last_mouth_ms > self.cfg.mouth_idle_close_ms:
+        if self.state in (Gate.OPEN, Gate.HOLD) and not self._exempt and f.t_ms - self._last_mouth_ms > self.cfg.mouth_idle_close_ms:
             return self._to(f.t_ms, Gate.CLOSED, "mouth_idle")
         return None
 
     def on_vad(self, t_ms: int, speech: bool) -> Optional[GateEvent]:
         # Only speech that coincides with mouth movement is attributed to the user.
-        mine = speech and (self._forced or self.mouth_active(t_ms))
+        mine = speech and (self._exempt or self.mouth_active(t_ms))
         if mine:
             self._last_speech_ms = t_ms
+            if self._dictate:
+                self._dictate_heard = True
+        if self._dictate and not self._dictate_heard and self.state == Gate.OPEN:
+            if t_ms - self._since_ms > self.cfg.dictate_wait_ms:
+                return self._to(t_ms, Gate.CLOSED, "dictate_timeout")
+            return None
         st = self.state
         if st == Gate.ARMED:
             if mine:

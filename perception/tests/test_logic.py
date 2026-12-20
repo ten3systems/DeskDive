@@ -263,3 +263,108 @@ def test_verify_can_be_disabled():
     g = MicGate(IntentConfig(verify_ms=0))
     evs = simulate(g, 4000, talking(1000, 2500), lambda t: 1100 <= t < 2500)
     assert [s for _, s, _ in evs][:2] == [Gate.ARMED, Gate.OPEN]
+
+
+def test_dictate_waits_for_speech_then_closes_on_silence():
+    g = MicGate()
+    ev = g.dictate(0)
+    assert ev.state == Gate.OPEN and ev.reason == "dictate"
+    # 2 s of silence before you start: stays open, no face needed
+    evs = simulate(g, 6000, lambda t: 0.0, lambda t: 2000 <= t < 3500)
+    states = [(s, r) for _, s, r in evs]
+    assert (Gate.HOLD, "silence") in states and states[-1] == (Gate.CLOSED, "hold_elapsed")
+    assert all(t > 3500 for t, _, _ in evs)
+
+
+def test_dictate_times_out_without_speech():
+    g = MicGate()
+    g.dictate(0)
+    evs = simulate(g, 7000, lambda t: 0.0, lambda t: False)
+    assert evs[-1][1:] == (Gate.CLOSED, "dictate_timeout")
+
+
+def _menu(screen=(5120, 1440)):
+    from ddperc.menu import MenuConfig, RadialMenu
+    anchor = Rect(4952, 1232, 240, 240).grown_to(240)
+    return RadialMenu(MenuConfig(), anchor, screen)
+
+
+def test_menu_petals_fan_into_screen_and_stay_on_it():
+    from ddperc.menu import MenuConfig, layout
+    anchor = Rect(4880, 1200, 240, 240)
+    petals = layout(MenuConfig(), anchor, (5120, 1440))
+    assert len(petals) == 4
+    for _, r in petals:
+        assert 0 <= r.x and r.x + r.w <= 5120 and 0 <= r.y and r.y + r.h <= 1440
+        assert r.x + r.w / 2 < anchor.x + anchor.w / 2 or r.y + r.h / 2 < anchor.y + anchor.h / 2
+    # petals don't overlap each other
+    rs = [r for _, r in petals]
+    for i in range(len(rs)):
+        for j in range(i + 1, len(rs)):
+            a, b = rs[i], rs[j]
+            assert a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y
+
+
+def test_menu_selects_by_petal_dwell_and_closes():
+    m = _menu()
+    ev = m.open(0)
+    p = ev.fields["petals"][2]
+    cx, cy = p["rect"][0] + 95, p["rect"][1] + 95
+    events = []
+    for t in range(0, 1000, 11):
+        events += m.push(GazeSample(t, cx, cy, valid=not (200 <= t < 330)))  # a blink mid-dwell
+    types = [e.type for e in events]
+    assert "menu_select" in types and types[-1] == "menu_close"
+    sel = next(e for e in events if e.type == "menu_select")
+    assert sel.fields["id"] == p["id"] and not m.is_open
+
+
+def test_menu_closes_on_look_away_but_not_on_lost_eyes():
+    m = _menu()
+    m.open(0)
+    # eyes lost for 2 s: no close
+    assert all(e.type != "menu_close" for t in range(0, 2000, 11) for e in m.push(GazeSample(t, 0, 0, valid=False)))
+    assert m.is_open
+    evs = [e for t in range(2000, 3000, 11) for e in m.push(GazeSample(t, 100, 100))]
+    assert evs[-1].type == "menu_close" and evs[-1].fields["reason"] == "look_away"
+
+
+def test_menu_times_out():
+    m = _menu()
+    m.open(0)
+    p = m.petals[0].rect
+    # hover between petals near the anchor without settling anywhere
+    evs = [e for t in range(0, 9000, 50) for e in m.push(GazeSample(t, m.anchor.x + 10, m.anchor.y + 10))]
+    assert evs[-1].fields.get("reason") == "timeout"
+
+
+def test_event_bus_replays_sticky_events_to_late_clients(tmp_path):
+    import json, socket, time
+    from ddperc.events import EventBus
+
+    bus = EventBus(tmp_path / "s.sock")
+    bus.start()
+    bus.emit("companion", sticky="companion", sprite=[1, 2, 3, 4], zone=[0, 0, 9, 9], screen=[10, 10])
+    bus.emit("gate", sticky="gate", state="armed")
+    bus.emit("gate", sticky="gate", state="open")
+    bus.emit("face", present=True)  # not sticky
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(str(tmp_path / "s.sock"))
+    c.settimeout(1)
+    time.sleep(0.1)
+    lines = [json.loads(l) for l in c.recv(65536).decode().splitlines()]
+    assert [l["type"] for l in lines] == ["companion", "gate"] and lines[1]["state"] == "open"
+    bus.close()
+
+
+def test_overlay_state_follows_events():
+    from ddperc.overlay_draw import OverlayState
+
+    st = OverlayState()
+    st.apply({"type": "companion", "sprite": [1, 2, 3, 4], "zone": [0, 0, 9, 9], "screen": [10, 10]})
+    st.apply({"type": "menu_open", "petals": [{"id": "a", "label": "A", "rect": [0, 0, 5, 5]}]})
+    st.apply({"type": "menu_hover", "id": "a", "p": 0.5})
+    assert st.petals[0]["p"] == 0.5
+    assert not st.apply({"type": "gaze", "x": 1, "y": 1})  # gaze ignored unless --show-gaze
+    st.apply({"type": "menu_close", "reason": "selected"})
+    assert st.petals == [] and st.sprite == (1, 2, 3, 4)

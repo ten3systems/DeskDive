@@ -31,6 +31,9 @@ class EventBus:
         self._clients: list[socket.socket] = []
         self._lock = threading.Lock()
         self._srv: socket.socket | None = None
+        # Latest event per sticky key, replayed to clients that connect later
+        # (e.g. the overlay starting after ddperc): companion geometry, gate, open menu.
+        self._sticky: dict[str, bytes] = {}
 
     def start(self) -> None:
         if self.path.exists():
@@ -53,11 +56,20 @@ class EventBus:
             except OSError:
                 return
             with self._lock:
+                try:
+                    for line in self._sticky.values():
+                        conn.sendall(line)
+                except OSError:
+                    conn.close()
+                    continue
                 self._clients.append(conn)
 
-    def emit(self, type_: str, **fields) -> None:
+    def emit(self, type_: str, sticky: str | None = None, **fields) -> None:
         msg = {"t": now_ms(), "type": type_, **fields}
         line = (json.dumps(msg, separators=(",", ":")) + "\n").encode()
+        if sticky:
+            with self._lock:
+                self._sticky[sticky] = line
         if self.echo:
             print(line.decode(), end="", flush=True)
         with self._lock:

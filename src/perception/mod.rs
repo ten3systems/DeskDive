@@ -10,10 +10,12 @@
 //! the Speech role only ever receives audio while ddperc's gate is open, and
 //! receives silence otherwise. If ddperc is not running the gate stays closed
 //! (fail closed), so enabling perception can never make the mic *more* open.
+mod actions;
 mod client;
 mod events;
 mod gated_audio;
 
+pub use actions::spawn_menu_actions;
 pub use client::{PerceptionClient, PerceptionHandle};
 pub use events::{GateState, PerceptionEvent};
 pub use gated_audio::GatedAudio;
@@ -72,6 +74,18 @@ pub fn gate_microphone(
         "Perception enabled: microphone gated by {} (pre-roll {preroll_ms} ms)",
         path.display()
     );
-    let handle = PerceptionClient::spawn(path);
+    let handle = shared_with(path);
     std::sync::Arc::new(GatedAudio::new(audio, handle.gate(), preroll_ms))
+}
+
+static SHARED: std::sync::OnceLock<PerceptionHandle> = std::sync::OnceLock::new();
+
+fn shared_with(path: PathBuf) -> PerceptionHandle {
+    SHARED.get_or_init(|| PerceptionClient::spawn(path)).clone()
+}
+
+/// The process-wide client, started on first use if perception is enabled.
+/// Must be called from within the tokio runtime.
+pub fn shared() -> Option<PerceptionHandle> {
+    enabled_socket().map(shared_with)
 }
