@@ -1,0 +1,160 @@
+"""ddperc: perception sidecar spike.
+
+  ddperc --preview                 # webcam + mic, head-pointer gaze, debug window
+  ddperc --gaze mouse-x11 --echo   # X11 dev fallback, print events to stdout
+  socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/deskdive-perception.sock   # watch events
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+
+from .events import EventBus
+from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, Smoother, X11Mouse, x11_available
+from .intent import Gate, IntentConfig, MicGate
+
+TICK_S = 1 / 60
+FACE_EMIT_MS = 100
+
+
+def parse_rect(s: str) -> Rect:
+    x, y, w, h = (int(v) for v in s.split(","))
+    return Rect(x, y, w, h)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="ddperc")
+    ap.add_argument("--camera", default="0", help="index or device path")
+    ap.add_argument("--screen", default="1920x1080", help="WxH of the gaze coordinate space")
+    ap.add_argument("--gaze", choices=["head", "mouse-x11", "none"], default="head")
+    ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: bottom-right 96px)")
+    ap.add_argument("--dwell-ms", type=int, default=400)
+    ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--mic", default=None, help="sounddevice input device")
+    ap.add_argument("--utt-dir", type=Path, default=Path.home() / ".cache/ddperc/utterances")
+    ap.add_argument("--feature-log", type=Path, help="append per-frame features (jsonl) for offline tuning")
+    ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--echo", action="store_true", help="also print events to stdout")
+    a = ap.parse_args(argv)
+
+    sw, sh = (int(v) for v in a.screen.lower().split("x"))
+    companion = a.companion or Rect(sw - 96 - 24, sh - 96 - 64, 96, 96)
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ddperc"
+
+    from .face import FaceTracker, ensure_model
+
+    camera: int | str = int(a.camera) if a.camera.isdigit() else a.camera
+    face = FaceTracker(ensure_model(cache), camera)
+    face.start()
+
+    head = HeadPointer(sw, sh)
+    source = None
+    if a.gaze == "head":
+        source = head
+    elif a.gaze == "mouse-x11":
+        if not x11_available():
+            raise SystemExit("mouse-x11 needs an X11 session; use --gaze head on Wayland")
+        source = X11Mouse()
+
+    mic = None
+    if not a.no_audio:
+        from .audio import Mic
+
+        mic = Mic(a.mic)
+        mic.start()
+
+    bus = EventBus(echo=a.echo)
+    bus.start()
+    print(f"events: {bus.path}  gaze={a.gaze}  companion={companion}")
+
+    gate = MicGate(IntentConfig())
+    smooth = Smoother(min_cutoff=0.8, beta=0.02)
+    fix = FixationDetector()
+    dwell = DwellTarget("companion", companion, dwell_ms=a.dwell_ms)
+    flog = a.feature_log.open("a") if a.feature_log else None
+
+    last_face_t = -1
+    last_face_emit = 0
+    last_progress = 0.0
+    gaze_pt = None
+
+    def on_gate(ev) -> None:
+        if ev is None:
+            return
+        bus.emit("gate", state=ev.state.value, prev=ev.prev.value, reason=ev.reason, score=round(gate.score, 3))
+        if mic and ev.state == Gate.OPEN and ev.prev in (Gate.ARMED, Gate.CLOSED):
+            mic.begin_utterance()
+        if mic and ev.state == Gate.CLOSED and ev.prev in (Gate.OPEN, Gate.HOLD):
+            p = mic.end_utterance(a.utt_dir)
+            if p:
+                bus.emit("utterance", path=str(p))
+        if mic and ev.state == Gate.CLOSED and ev.prev == Gate.ARMED:
+            pass  # false arm: nothing was ever released
+
+    try:
+        while True:
+            t0 = time.monotonic()
+            now = int(t0 * 1000)
+            f = face.latest
+            if f and f.t_ms != last_face_t:
+                last_face_t = f.t_ms
+                head.update(f.t_ms, f.yaw, f.pitch)
+                on_gate(gate.on_face(f))
+                if flog:
+                    flog.write(json.dumps({"t": f.t_ms, "present": f.present, "yaw": f.yaw, "pitch": f.pitch, "blend": f.blend, "gate": gate.state.value}) + "\n")
+                if now - last_face_emit >= FACE_EMIT_MS:
+                    last_face_emit = now
+                    top = sorted(f.blend.items(), key=lambda kv: -kv[1])[:6] if f.present else []
+                    bus.emit("face", present=f.present, yaw=round(f.yaw, 1), pitch=round(f.pitch, 1),
+                             intent=round(gate.score, 3), top={k: round(v, 2) for k, v in top}, fps=round(face.fps, 1))
+            if mic:
+                for t, speech in mic.poll():
+                    on_gate(gate.on_vad(t, speech))
+            elif gate.state == Gate.ARMED:
+                on_gate(gate.on_vad(now, False))
+            if source:
+                s = source.sample(now)
+                if s:
+                    s = smooth(s)
+                    gaze_pt = s
+                    started, ended = fix.push(s)
+                    if ended:
+                        bus.emit("fixation_end", x=round(ended.x), y=round(ended.y), ms=ended.duration_ms)
+                    if started:
+                        bus.emit("fixation", x=round(started.x), y=round(started.y))
+                    progress, fired = dwell.push(s)
+                    if fired:
+                        bus.emit("dwell", target=dwell.name)
+                    elif progress > 0 and abs(progress - last_progress) >= 0.1:
+                        bus.emit("dwell_progress", target=dwell.name, p=round(progress, 2))
+                    elif progress == 0 and last_progress > 0:
+                        bus.emit("dwell_cancel", target=dwell.name)
+                    last_progress = progress if not fired else 0.0
+            if a.preview:
+                from .preview import draw
+
+                key = draw(face, gate, gaze_pt, companion, (sw, sh), last_progress)
+                if key == ord("q"):
+                    break
+                if key == ord("c"):
+                    head.calibrate_centre()
+                    bus.emit("calibrated", yaw0=round(head.yaw0, 1), pitch0=round(head.pitch0, 1))
+                if key == ord(" "):
+                    on_gate(gate.force(now, not gate.releasing))
+            time.sleep(max(0.0, TICK_S - (time.monotonic() - t0)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        face.stop()
+        if mic:
+            mic.stop()
+        bus.close()
+        if flog:
+            flog.close()
+
+
+if __name__ == "__main__":
+    main()

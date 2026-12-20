@@ -1,0 +1,78 @@
+"""NDJSON event bus over a local Unix socket.
+
+Any number of clients (the DeskDive daemon, a debug `socat`) can connect and
+receive one JSON object per line. The socket is created 0600 in
+$XDG_RUNTIME_DIR, matching DeskDive's own local-only IPC posture.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import threading
+import time
+from pathlib import Path
+
+
+def default_socket_path() -> Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/ddperc-{os.getuid()}"
+    Path(base).mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Path(base) / "deskdive-perception.sock"
+
+
+def now_ms() -> int:
+    return int(time.monotonic() * 1000)
+
+
+class EventBus:
+    def __init__(self, path: Path | None = None, echo: bool = False):
+        self.path = path or default_socket_path()
+        self.echo = echo
+        self._clients: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._srv: socket.socket | None = None
+
+    def start(self) -> None:
+        if self.path.exists():
+            self.path.unlink()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            srv.bind(str(self.path))
+        finally:
+            os.umask(old)
+        srv.listen(4)
+        self._srv = srv
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        assert self._srv is not None
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            with self._lock:
+                self._clients.append(conn)
+
+    def emit(self, type_: str, **fields) -> None:
+        msg = {"t": now_ms(), "type": type_, **fields}
+        line = (json.dumps(msg, separators=(",", ":")) + "\n").encode()
+        if self.echo:
+            print(line.decode(), end="", flush=True)
+        with self._lock:
+            dead = []
+            for c in self._clients:
+                try:
+                    c.sendall(line)
+                except OSError:
+                    dead.append(c)
+            for c in dead:
+                self._clients.remove(c)
+                c.close()
+
+    def close(self) -> None:
+        if self._srv:
+            self._srv.close()
+        if self.path.exists():
+            self.path.unlink()

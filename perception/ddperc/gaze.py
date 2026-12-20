@@ -1,0 +1,222 @@
+"""Gaze sources, smoothing, fixation detection and dwell targets.
+
+Display-server agnostic by design: the primary dev source is head pose from the
+webcam ("head pointer"), which works the same on X11 and any Wayland
+compositor. The X11 mouse source is only a convenience fallback. The Tobii
+adapter slots in behind the same GazeSource protocol.
+"""
+from __future__ import annotations
+
+import math
+import os
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Optional, Protocol
+
+
+@dataclass
+class GazeSample:
+    t_ms: int
+    x: float  # screen px
+    y: float
+    valid: bool = True
+
+
+class GazeSource(Protocol):
+    name: str
+
+    def sample(self, t_ms: int) -> Optional[GazeSample]: ...
+
+
+class OneEuro:
+    """1-euro filter (Casiez et al. 2012) for one scalar."""
+
+    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.01, d_cutoff: float = 1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self._x: Optional[float] = None
+        self._dx = 0.0
+        self._t: Optional[float] = None
+
+    @staticmethod
+    def _alpha(cutoff: float, dt: float) -> float:
+        tau = 1.0 / (2 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x: float, t_s: float) -> float:
+        if self._x is None or self._t is None or t_s <= self._t:
+            self._x, self._t = x, t_s
+            return x
+        dt = t_s - self._t
+        dx = (x - self._x) / dt
+        a_d = self._alpha(self.d_cutoff, dt)
+        self._dx = a_d * dx + (1 - a_d) * self._dx
+        cutoff = self.min_cutoff + self.beta * abs(self._dx)
+        a = self._alpha(cutoff, dt)
+        self._x = a * x + (1 - a) * self._x
+        self._t = t_s
+        return self._x
+
+
+class Smoother:
+    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.01):
+        self.fx = OneEuro(min_cutoff, beta)
+        self.fy = OneEuro(min_cutoff, beta)
+
+    def __call__(self, s: GazeSample) -> GazeSample:
+        t = s.t_ms / 1000.0
+        return GazeSample(s.t_ms, self.fx(s.x, t), self.fy(s.y, t), s.valid)
+
+
+class HeadPointer:
+    """Maps head yaw/pitch (degrees) to screen coordinates.
+
+    Calibrate by looking at screen centre and pressing 'c' in the preview, or
+    pass --head-range. Coarse but compositor-independent.
+    """
+
+    name = "head"
+
+    def __init__(self, screen_w: int, screen_h: int, yaw_range: float = 18.0, pitch_range: float = 11.0):
+        self.w, self.h = screen_w, screen_h
+        self.yaw_range, self.pitch_range = yaw_range, pitch_range
+        self.yaw0 = 0.0
+        self.pitch0 = 0.0
+        self._latest: Optional[tuple[int, float, float]] = None
+
+    def update(self, t_ms: int, yaw: float, pitch: float) -> None:
+        self._latest = (t_ms, yaw, pitch)
+
+    def calibrate_centre(self) -> None:
+        if self._latest:
+            _, self.yaw0, self.pitch0 = self._latest
+
+    def sample(self, t_ms: int) -> Optional[GazeSample]:
+        if not self._latest:
+            return None
+        ts, yaw, pitch = self._latest
+        nx = 0.5 + (yaw - self.yaw0) / (2 * self.yaw_range)
+        ny = 0.5 - (pitch - self.pitch0) / (2 * self.pitch_range)
+        x = min(max(nx, 0.0), 1.0) * (self.w - 1)
+        y = min(max(ny, 0.0), 1.0) * (self.h - 1)
+        return GazeSample(ts, x, y, valid=t_ms - ts < 250)
+
+
+class X11Mouse:
+    """Dev fallback: pointer position as gaze. X11 (or XWayland-visible) only."""
+
+    name = "mouse-x11"
+
+    def __init__(self):
+        from Xlib import display  # type: ignore
+
+        self._d = display.Display()
+        self._root = self._d.screen().root
+
+    def sample(self, t_ms: int) -> Optional[GazeSample]:
+        p = self._root.query_pointer()
+        return GazeSample(t_ms, float(p.root_x), float(p.root_y))
+
+
+def x11_available() -> bool:
+    return bool(os.environ.get("DISPLAY")) and os.environ.get("XDG_SESSION_TYPE", "x11") != "wayland"
+
+
+@dataclass
+class Fixation:
+    start_ms: int
+    end_ms: int
+    x: float
+    y: float
+
+    @property
+    def duration_ms(self) -> int:
+        return self.end_ms - self.start_ms
+
+
+class FixationDetector:
+    """Dispersion-threshold (I-DT) fixation detector, streaming."""
+
+    def __init__(self, dispersion_px: float = 60.0, min_ms: int = 100):
+        self.disp = dispersion_px
+        self.min_ms = min_ms
+        self._win: deque[GazeSample] = deque()
+        self._active: Optional[Fixation] = None
+
+    def _dispersion(self) -> float:
+        xs = [s.x for s in self._win]
+        ys = [s.y for s in self._win]
+        return (max(xs) - min(xs)) + (max(ys) - min(ys))
+
+    def push(self, s: GazeSample) -> tuple[Optional[Fixation], Optional[Fixation]]:
+        """Returns (started, ended) fixations, either may be None."""
+        if not s.valid:
+            ended = self._active
+            self._active = None
+            self._win.clear()
+            return None, ended
+        self._win.append(s)
+        started = ended = None
+        if self._dispersion() > self.disp:
+            if self._active:
+                ended = self._active
+                self._active = None
+            # slide window: keep only the newest sample
+            while len(self._win) > 1:
+                self._win.popleft()
+            return None, ended
+        span = self._win[-1].t_ms - self._win[0].t_ms
+        cx = sum(p.x for p in self._win) / len(self._win)
+        cy = sum(p.y for p in self._win) / len(self._win)
+        if self._active:
+            self._active.end_ms, self._active.x, self._active.y = s.t_ms, cx, cy
+        elif span >= self.min_ms:
+            self._active = Fixation(self._win[0].t_ms, s.t_ms, cx, cy)
+            started = self._active
+        return started, ended
+
+
+@dataclass
+class Rect:
+    x: int
+    y: int
+    w: int
+    h: int
+
+    def contains(self, px: float, py: float, pad: int = 0) -> bool:
+        return self.x - pad <= px < self.x + self.w + pad and self.y - pad <= py < self.y + self.h + pad
+
+
+@dataclass
+class DwellTarget:
+    """Fires once when gaze stays inside the target for `dwell_ms`.
+
+    A short `grace_ms` tolerates tracker jitter leaving the target briefly,
+    and `pad` gives a little hysteresis margin. Re-arms only after gaze leaves.
+    """
+
+    name: str
+    rect: Rect
+    dwell_ms: int = 400
+    grace_ms: int = 120
+    pad: int = 12
+    _enter_ms: Optional[int] = field(default=None, repr=False)
+    _last_in_ms: Optional[int] = field(default=None, repr=False)
+    _fired: bool = field(default=False, repr=False)
+
+    def push(self, s: GazeSample) -> tuple[float, bool]:
+        """Returns (progress 0..1, fired_now)."""
+        inside = s.valid and self.rect.contains(s.x, s.y, self.pad if self._enter_ms is not None else 0)
+        if inside:
+            if self._enter_ms is None:
+                self._enter_ms = s.t_ms
+            self._last_in_ms = s.t_ms
+        elif self._enter_ms is not None and self._last_in_ms is not None and s.t_ms - self._last_in_ms > self.grace_ms:
+            self._enter_ms = self._last_in_ms = None
+            self._fired = False
+        if self._enter_ms is None:
+            return 0.0, False
+        progress = min(1.0, (s.t_ms - self._enter_ms) / self.dwell_ms)
+        if progress >= 1.0 and not self._fired:
+            self._fired = True
+            return 1.0, True
+        return progress, False

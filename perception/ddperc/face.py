@@ -1,0 +1,95 @@
+"""Webcam -> MediaPipe Face Landmarker -> FaceSignals (blendshapes + head pose)."""
+from __future__ import annotations
+
+import math
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from .intent import FaceSignals
+
+MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+
+
+def ensure_model(cache: Path) -> Path:
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / "face_landmarker.task"
+    if not path.exists():
+        print(f"downloading {MODEL_URL} -> {path}")
+        urllib.request.urlretrieve(MODEL_URL, path)
+    return path
+
+
+def head_angles(m: np.ndarray) -> tuple[float, float]:
+    """(yaw, pitch) in degrees from MediaPipe's 4x4 facial transformation matrix."""
+    r = m[:3, :3]
+    yaw = math.degrees(math.atan2(r[0, 2], r[2, 2]))
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, -r[1, 2]))))
+    return yaw, pitch
+
+
+class FaceTracker:
+    """Runs capture + inference on its own thread; `latest` holds the newest frame's signals."""
+
+    def __init__(self, model: Path, camera: int | str = 0, width: int = 640, height: int = 480, fps: int = 30):
+        import cv2
+        import mediapipe as mp
+        from mediapipe.tasks import python as mp_python
+        from mediapipe.tasks.python import vision
+
+        self._cv2, self._mp = cv2, mp
+        opts = vision.FaceLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=str(model)),
+            running_mode=vision.RunningMode.VIDEO,
+            num_faces=1,
+            output_face_blendshapes=True,
+            output_facial_transformation_matrixes=True,
+        )
+        self._lm = vision.FaceLandmarker.create_from_options(opts)
+        self._cap = cv2.VideoCapture(camera)
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self._cap.set(cv2.CAP_PROP_FPS, fps)
+        if not self._cap.isOpened():
+            raise RuntimeError(f"cannot open camera {camera!r}")
+        self.latest: Optional[FaceSignals] = None
+        self.latest_bgr: Optional[np.ndarray] = None
+        self.latest_landmarks = None
+        self.fps = 0.0
+        self._stop = threading.Event()
+        self._t0 = time.monotonic()
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        cv2, mp = self._cv2, self._mp
+        last = time.monotonic()
+        while not self._stop.is_set():
+            ok, bgr = self._cap.read()
+            if not ok:
+                time.sleep(0.01)
+                continue
+            t_ms = int(time.monotonic() * 1000)
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            res = self._lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), t_ms)
+            if res.face_blendshapes:
+                blend = {c.category_name: float(c.score) for c in res.face_blendshapes[0]}
+                yaw, pitch = head_angles(np.asarray(res.facial_transformation_matrixes[0]))
+                self.latest = FaceSignals(t_ms, blend, yaw, pitch, True)
+                self.latest_landmarks = res.face_landmarks[0]
+            else:
+                self.latest = FaceSignals(t_ms, {}, 0.0, 0.0, False)
+                self.latest_landmarks = None
+            self.latest_bgr = bgr
+            now = time.monotonic()
+            self.fps = 0.9 * self.fps + 0.1 * (1.0 / max(1e-3, now - last))
+            last = now
+        self._cap.release()
