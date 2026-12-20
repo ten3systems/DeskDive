@@ -153,7 +153,7 @@ def _short(s: str, n: int = 40) -> str:
 # What to say after something happened, by event type; None says nothing.
 NOTES = {
     "gesture": lambda e: f"{e.get('gesture', '').replace('_', ' ').capitalize()}: {INTENTS[e['intent']]}" if e.get("intent") in INTENTS else None,
-    "focus_window": lambda e: f"{TRIGGER_NAMES.get(e.get('by'), 'Focus')}: focused {_short(e.get('title') or e.get('app') or 'window')}",
+    "focus_window": lambda e: f"{TRIGGER_NAMES.get(e.get('by'), 'Focus')}: focus {_short(e.get('title') or e.get('app') or 'window')}",
     "reading": lambda e: "Reading mode on. Look at the dot to stop it" if e.get("on") else "Reading mode off",
 }
 

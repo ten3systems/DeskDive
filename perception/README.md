@@ -135,7 +135,7 @@ Settings, and where you put the dot, are saved to `~/.config/ddperc/settings.jso
 win over `petal_dwell_ms`; `--dwell-ms` and `--mic` win over the saved values at start.
 
 Default items: Dictate (opens the mic once, no face check, closes
-when you stop talking), Mute, Pause / resume, Stop. Custom items via `--menu menu.json`:
+when you stop talking), Mute, Pause (resume from the tray, the keyboard or by voice), Stop. Custom items via `--menu menu.json`:
 
 ```json
 {"items": [{"id": "dictate", "label": "Dictate"},
@@ -245,7 +245,7 @@ need `--hands`, which runs MediaPipe's Gesture Recognizer on every second webcam
 
 Directions are yours, not the image's; pass `--mirrored` if your camera flips the picture.
 Override the map with `--gestures map.json` (`{"nod": "pause_resume", "shake": null}`); intents
-are the menu ids (`mute`, `pause_resume`, `stop`) plus the four above. A gesture never sends a
+are the menu ids (`mute`, `pause_resume` (pauses only), `stop`) plus the four above. A gesture never sends a
 free-text command and never answers a DeskDive Confirm.
 
 Head and hand gestures are both ignored while you're talking or have moved your mouth in the

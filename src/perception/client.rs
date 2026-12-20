@@ -388,6 +388,16 @@ async fn read_stream(
 mod tests {
     use super::*;
 
+    /// `verify_peer` refuses a group-writable directory, which is what a plain
+    /// `tempdir()` gives under umask 002.
+    fn private_dir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
     #[test]
     fn window_info_is_whitelisted_and_plain() {
         let w = Some(serde_json::json!({
@@ -406,7 +416,7 @@ mod tests {
 
     #[tokio::test]
     async fn endless_line_is_dropped_not_buffered() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let path = dir.path().join("big.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let writer = tokio::spawn(async move {
@@ -440,7 +450,7 @@ mod tests {
 
     #[tokio::test]
     async fn follows_gate_and_fails_closed_on_disconnect() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let path = dir.path().join("p.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let h = PerceptionClient::spawn(path.clone());
@@ -489,7 +499,7 @@ mod tests {
 
     #[tokio::test]
     async fn fixation_refreshes_gaze_context() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let path = dir.path().join("p.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let h = PerceptionClient::spawn(path.clone());
@@ -517,7 +527,7 @@ mod tests {
 
     #[tokio::test]
     async fn silent_sidecar_closes_the_gate() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let path = dir.path().join("p.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let h = PerceptionClient::spawn(path.clone());

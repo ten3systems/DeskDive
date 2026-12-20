@@ -29,7 +29,7 @@ from .gaze import DwellTarget, GazeSample, Rect
 DEFAULT_ITEMS = [
     {"id": "dictate", "label": "Dictate"},
     {"id": "mute", "label": "Mute"},
-    {"id": "pause_resume", "label": "Pause / resume"},
+    {"id": "pause_resume", "label": "Pause"},
     {"id": "stop", "label": "Stop"},
 ]
 

@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--gaze-correction", type=Path, help="JSON polynomial correction for tobiifree gaze (local, per rig/person)")
     ap.add_argument("--activation-px", type=int, default=240,
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
-    ap.add_argument("--menu", type=Path, help="radial menu items/layout JSON (default: dictate, mute, pause/resume, stop)")
+    ap.add_argument("--menu", type=Path, help="radial menu items/layout JSON (default: dictate, mute, pause, stop)")
     ap.add_argument("--no-menu", action="store_true", help="companion dwell only emits `dwell`, no fly-out")
     ap.add_argument("--no-windows", action="store_true", help="don't look up the window under each fixation")
     ap.add_argument("--gaze-hz", type=int, default=30, help="rate of `gaze` events for the overlay's gaze dot (0 = off)")
