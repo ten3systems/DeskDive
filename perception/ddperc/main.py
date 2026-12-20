@@ -37,6 +37,9 @@ def main(argv: list[str] | None = None) -> None:
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
     ap.add_argument("--dwell-ms", type=int, default=400)
     ap.add_argument("--arm-threshold", type=float, default=IntentConfig.arm_threshold, help="speak-intent score that arms the mic gate")
+    ap.add_argument("--verify-jaw", type=float, default=IntentConfig.verify_jaw,
+                    help="jawOpen that must be reached within --verify-ms of speech before audio is released")
+    ap.add_argument("--verify-ms", type=int, default=IntentConfig.verify_ms, help="0 disables the jaw check")
     ap.add_argument("--preroll-ms", type=int, default=2000, help="local audio kept before the gate opens (released with the utterance)")
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--mic", default=None, help="sounddevice input device")
@@ -81,7 +84,7 @@ def main(argv: list[str] | None = None) -> None:
     bus.start()
     print(f"events: {bus.path}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
 
-    gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold))
+    gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
     activation = companion.grown_to(a.activation_px)
@@ -97,8 +100,11 @@ def main(argv: list[str] | None = None) -> None:
         if ev is None:
             return
         bus.emit("gate", state=ev.state.value, prev=ev.prev.value, reason=ev.reason, score=round(gate.score, 3))
-        if mic and ev.state == Gate.OPEN and ev.prev in (Gate.ARMED, Gate.CLOSED):
-            mic.begin_utterance()
+        if mic and ev.state in (Gate.VERIFY, Gate.OPEN) and ev.prev in (Gate.ARMED, Gate.CLOSED):
+            mic.begin_utterance()  # VERIFY: captured with pre-roll, held back until jaw confirms
+        if mic and ev.state == Gate.CLOSED and ev.prev == Gate.VERIFY:
+            mic.discard_utterance()  # head turn / foreign speech: held audio is dropped unreleased
+            bus.emit("utterance_discarded", reason=ev.reason)
         if mic and ev.state == Gate.CLOSED and ev.prev in (Gate.OPEN, Gate.HOLD):
             p = mic.end_utterance(a.utt_dir)
             if p:
@@ -127,7 +133,7 @@ def main(argv: list[str] | None = None) -> None:
                     if flog:
                         flog.write(json.dumps({"kind": "vad", "t": t, "speech": speech}) + "\n")
                     on_gate(gate.on_vad(t, speech))
-            elif gate.state == Gate.ARMED:
+            elif gate.state in (Gate.ARMED, Gate.VERIFY):
                 on_gate(gate.on_vad(now, False))
             if source:
                 s = source.sample(now)

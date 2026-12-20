@@ -41,9 +41,9 @@ def test_user_speech_opens_then_closes_after_hold():
     g = MicGate()
     evs = simulate(g, 4000, talking(1000, 2500), lambda t: 1100 <= t < 2500)
     states = [s for _, s, _ in evs]
-    assert states[:2] == [Gate.ARMED, Gate.OPEN]
+    assert states[:3] == [Gate.ARMED, Gate.VERIFY, Gate.OPEN]
     assert states[-1] == Gate.CLOSED and evs[-1][0] < 3500
-    assert Gate.OPEN not in states[2:] or all(r == "resumed" for _, s, r in evs[2:] if s == Gate.OPEN)
+    assert all(r == "resumed" for _, s, r in evs[3:] if s == Gate.OPEN)
 
 
 def test_podcast_never_opens_with_still_mouth():
@@ -236,3 +236,30 @@ def test_dwell_blink_mid_dwell_does_not_cancel():
         if f:
             fires.append(t)
     assert len(fires) == 1 and fires[0] < 450
+
+
+
+def test_head_turn_arm_is_discarded_at_verify():
+    """TURBO false opens: a head turn arms and moves the mouth a little while a
+    podcast plays, but jawOpen stays ~0.02. Audio must be dropped, never released."""
+    g = MicGate()
+    evs, tf, ta = [], 0, 0
+    while min(tf, ta) <= 4000:
+        if tf <= ta:
+            wiggle = 0.12 if (tf // 33) % 2 else 0.0  # lips/stretch moving, jaw not
+            b = {"jawOpen": 0.02, "mouthClose": 0.0, "mouthFunnel": 0.8, "mouthStretchLeft": 0.3 + wiggle}
+            ev = g.on_face(FaceSignals(tf, b, 0.0, 0.0, True)); tf += 33
+        else:
+            ev = g.on_vad(ta, True); ta += 30
+        if ev:
+            evs.append((ev.state, ev.prev, ev.reason))
+    states = [s for s, _, _ in evs]
+    assert Gate.VERIFY in states, evs
+    assert Gate.OPEN not in states, evs
+    assert any(s == Gate.CLOSED and p == Gate.VERIFY for s, p, _ in evs)
+
+
+def test_verify_can_be_disabled():
+    g = MicGate(IntentConfig(verify_ms=0))
+    evs = simulate(g, 4000, talking(1000, 2500), lambda t: 1100 <= t < 2500)
+    assert [s for _, s, _ in evs][:2] == [Gate.ARMED, Gate.OPEN]

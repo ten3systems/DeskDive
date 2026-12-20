@@ -63,7 +63,11 @@ ddperc-replay feats.jsonl --arm 0.5 --motion 0.08 --idle-close 700
 Speech only counts as yours while your mouth is moving: VAD speech must coincide with
 mouth-blendshape motion within 350 ms to open, stay open, or resume from HOLD, and
 900 ms of a still mouth closes it outright. Other voices in the room (podcast, speakerphone)
-can't hold it open. A false arm releases nothing unless you then speak. Forced open
+can't hold it open. A false arm releases nothing unless you then speak. When speech starts, the audio is
+held (state `verify`) until jawOpen reaches 0.06 within 700 ms; otherwise it is discarded
+unreleased (`utterance_discarded` event). Both false opens seen on TURBO were head turns with
+jawOpen around 0.02; real phrases reached 0.10 to 0.40. Flags: `--verify-jaw`, `--verify-ms`
+(0 disables). Forced open
 (`space`, later the radial menu) skips the mouth check. On exit, an open utterance is
 still written (`"truncated": true` on its event).
 
@@ -72,8 +76,9 @@ still written (`"truncated": true` on its event).
 | type | fields |
 | --- | --- |
 | `face` (10 Hz) | `present`, `yaw`, `pitch`, `intent`, `top` (strongest blendshapes), `fps` |
-| `gate` | `state` (`closed`/`armed`/`open`/`hold`), `prev`, `reason`, `score` |
+| `gate` | `state` (`closed`/`armed`/`verify`/`open`/`hold`), `prev`, `reason`, `score` |
 | `utterance` | `path` (WAV, 16 kHz mono) |
+| `utterance_discarded` | `reason` (held audio dropped at verify) |
 | `fixation`, `fixation_end` | `x`, `y`, `ms` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 

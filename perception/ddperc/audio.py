@@ -62,6 +62,10 @@ class Mic:
             self._utt = list(self._ring)  # pre-roll
             self._ring.clear()
 
+    def discard_utterance(self) -> None:
+        """Drop held audio without writing or releasing it."""
+        self._utt = None
+
     def end_utterance(self, out_dir: Path) -> Optional[Path]:
         if self._utt is None:
             return None

@@ -6,6 +6,8 @@ feature logs when we tune thresholds on Dave's own data.
 Gate states:
   CLOSED  audio stays in the local pre-roll ring only
   ARMED   face says "about to speak"; waiting for VAD to confirm
+  VERIFY  VAD + mouth motion seen; audio is captured but held back until the
+          jaw actually opens (head turns arm with almost no jaw movement)
   OPEN    speech confirmed; pre-roll + live audio released to the Speech role
   HOLD    short trailing window after speech stops (mouth may still move)
 """
@@ -19,6 +21,7 @@ from typing import Mapping, Optional
 class Gate(str, Enum):
     CLOSED = "closed"
     ARMED = "armed"
+    VERIFY = "verify"
     OPEN = "open"
     HOLD = "hold"
 
@@ -47,6 +50,10 @@ class IntentConfig:
     mouth_motion_threshold: float = 0.06  # summed |frame delta| of mouth blendshapes
     mouth_recent_ms: int = 350  # speech must coincide with movement this recent
     mouth_idle_close_ms: int = 900  # OPEN/HOLD with a still mouth for this long -> CLOSED
+    # Held-audio check after VAD fires: real phrases peaked at jawOpen 0.10-0.40
+    # within 700 ms, the two false opens (head turns) at 0.02. verify_ms=0 disables.
+    verify_jaw: float = 0.06
+    verify_ms: int = 700
 
 
 MOUTH_SHAPES = ("jawOpen", "mouthClose", "mouthFunnel", "mouthPucker", "mouthLowerDownLeft",
@@ -102,6 +109,7 @@ class MicGate:
         self._prev_blend: Optional[Mapping[str, float]] = None
         self._last_mouth_ms = -10**9
         self.motion = 0.0
+        self._verify_peak_jaw = 0.0
 
     def _to(self, t: int, s: Gate, reason: str) -> GateEvent:
         ev = GateEvent(t, s, self.state, reason)
@@ -111,7 +119,7 @@ class MicGate:
     def force(self, t_ms: int, on: bool) -> Optional[GateEvent]:
         """Explicit open/close, e.g. from the radial menu or push-to-talk."""
         self._forced = on
-        if on and self.state in (Gate.CLOSED, Gate.ARMED):
+        if on and self.state in (Gate.CLOSED, Gate.ARMED, Gate.VERIFY):
             self._last_speech_ms = t_ms
             return self._to(t_ms, Gate.OPEN, "forced")
         if not on and self.state != Gate.CLOSED:
@@ -121,7 +129,16 @@ class MicGate:
     def mouth_active(self, t_ms: int) -> bool:
         return t_ms - self._last_mouth_ms <= self.cfg.mouth_recent_ms
 
+    def _verify_step(self, t_ms: int) -> Optional[GateEvent]:
+        if self._verify_peak_jaw >= self.cfg.verify_jaw:
+            return self._to(t_ms, Gate.OPEN, f"jaw={self._verify_peak_jaw:.2f}")
+        if t_ms - self._since_ms > self.cfg.verify_ms:
+            return self._to(t_ms, Gate.CLOSED, f"jaw_unconfirmed={self._verify_peak_jaw:.2f}")
+        return None
+
     def on_face(self, f: FaceSignals) -> Optional[GateEvent]:
+        if self.state == Gate.VERIFY and f.present and f.t_ms >= self._since_ms:
+            self._verify_peak_jaw = max(self._verify_peak_jaw, f.blend.get("jawOpen", 0.0))
         s = intent_score(f, self._prev_jaw, self.cfg)
         self._prev_jaw = f.blend.get("jawOpen", 0.0) if f.present else None
         self.motion = mouth_motion(self._prev_blend, f.blend) if f.present else 0.0
@@ -132,6 +149,8 @@ class MicGate:
         self.score = a * s + (1 - a) * self.score
         if self.state == Gate.CLOSED and self.score >= self.cfg.arm_threshold:
             return self._to(f.t_ms, Gate.ARMED, f"score={self.score:.2f}")
+        if self.state == Gate.VERIFY:
+            return self._verify_step(f.t_ms)
         if self.state in (Gate.OPEN, Gate.HOLD) and not self._forced and f.t_ms - self._last_mouth_ms > self.cfg.mouth_idle_close_ms:
             return self._to(f.t_ms, Gate.CLOSED, "mouth_idle")
         return None
@@ -144,9 +163,14 @@ class MicGate:
         st = self.state
         if st == Gate.ARMED:
             if mine:
-                return self._to(t_ms, Gate.OPEN, "vad")
+                if self.cfg.verify_ms <= 0:
+                    return self._to(t_ms, Gate.OPEN, "vad")
+                self._verify_peak_jaw = 0.0
+                return self._to(t_ms, Gate.VERIFY, "vad")
             if t_ms - self._since_ms > self.cfg.armed_timeout_ms:
                 return self._to(t_ms, Gate.CLOSED, "armed_timeout")
+        elif st == Gate.VERIFY:
+            return self._verify_step(t_ms)
         elif st == Gate.OPEN:
             if not mine and not self._forced and t_ms - self._last_speech_ms > 150 and t_ms - self._since_ms >= self.cfg.min_open_ms:
                 return self._to(t_ms, Gate.HOLD, "silence" if not speech else "foreign_speech")
@@ -156,6 +180,11 @@ class MicGate:
             if t_ms - self._last_speech_ms > self.cfg.hold_ms:
                 return self._to(t_ms, Gate.CLOSED, "hold_elapsed")
         return None
+
+    @property
+    def capturing(self) -> bool:
+        """Utterance audio is being collected (released or still held for verify)."""
+        return self.state in (Gate.VERIFY, Gate.OPEN, Gate.HOLD)
 
     @property
     def releasing(self) -> bool:

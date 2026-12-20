@@ -57,9 +57,12 @@ def main(argv=None) -> None:
     ap.add_argument("--motion", type=float)
     ap.add_argument("--idle-close", type=int)
     ap.add_argument("--recent", type=int)
+    ap.add_argument("--verify-jaw", type=float)
+    ap.add_argument("--verify-ms", type=int)
     a = ap.parse_args(argv)
     cfg = IntentConfig()
-    for flag, name in (("arm", "arm_threshold"), ("motion", "mouth_motion_threshold"), ("idle_close", "mouth_idle_close_ms"), ("recent", "mouth_recent_ms")):
+    for flag, name in (("arm", "arm_threshold"), ("motion", "mouth_motion_threshold"), ("idle_close", "mouth_idle_close_ms"), ("recent", "mouth_recent_ms"),
+                       ("verify_jaw", "verify_jaw"), ("verify_ms", "verify_ms")):
         v = getattr(a, flag)
         if v is not None:
             setattr(cfg, name, v)
@@ -70,8 +73,9 @@ def main(argv=None) -> None:
     t0 = rows[0][0] if rows else 0
     for ev in events:
         print(f"{(ev.t_ms - t0) / 1000:8.2f}s  {ev.prev.value:>6} -> {ev.state.value:<6} {ev.reason}")
-    opens = sum(1 for e in events if e.state == Gate.OPEN and e.prev in (Gate.ARMED, Gate.CLOSED))
-    print(f"\n{total / 1000:.1f}s replayed, {opens} openings, released {rel / 1000:.1f}s ({100 * rel / max(1, total):.0f}%)")
+    opens = sum(1 for e in events if e.state == Gate.OPEN and e.prev in (Gate.ARMED, Gate.CLOSED, Gate.VERIFY))
+    discarded = sum(1 for e in events if e.state == Gate.CLOSED and e.prev == Gate.VERIFY)
+    print(f"\n{total / 1000:.1f}s replayed, {opens} openings, {discarded} discarded at verify, released {rel / 1000:.1f}s ({100 * rel / max(1, total):.0f}%)")
     print("config:", {f.name: getattr(cfg, f.name) for f in fields(cfg)})
 
 

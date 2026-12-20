@@ -6,7 +6,7 @@ import numpy as np
 
 from .intent import Gate
 
-GATE_COLOURS = {Gate.CLOSED: (80, 80, 80), Gate.ARMED: (0, 200, 255), Gate.OPEN: (0, 220, 0), Gate.HOLD: (0, 140, 0)}
+GATE_COLOURS = {Gate.CLOSED: (80, 80, 80), Gate.ARMED: (0, 200, 255), Gate.VERIFY: (0, 255, 200), Gate.OPEN: (0, 220, 0), Gate.HOLD: (0, 140, 0)}
 
 
 def draw(face, gate, gaze, companion, screen, dwell_progress, activation=None) -> int:
