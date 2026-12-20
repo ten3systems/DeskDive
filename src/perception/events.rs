@@ -1,0 +1,125 @@
+//! Typed ddperc events. Unknown event types and extra fields are tolerated so
+//! the sidecar can evolve ahead of this module.
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateState {
+    #[default]
+    Closed,
+    Armed,
+    /// Speech heard; audio is held back until the jaw confirms it is the user.
+    Verify,
+    Open,
+    Hold,
+}
+
+impl GateState {
+    /// Audio may flow to the Speech role.
+    pub fn releasing(self) -> bool {
+        matches!(self, Self::Open | Self::Hold)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PerceptionEvent {
+    Face {
+        t: i64,
+        present: bool,
+        #[serde(default)]
+        yaw: f64,
+        #[serde(default)]
+        pitch: f64,
+        #[serde(default)]
+        intent: f64,
+    },
+    Gate {
+        t: i64,
+        state: GateState,
+        prev: GateState,
+        #[serde(default)]
+        reason: String,
+    },
+    Utterance {
+        t: i64,
+        #[serde(default)]
+        path: String,
+    },
+    UtteranceDiscarded {
+        t: i64,
+        #[serde(default)]
+        reason: String,
+    },
+    Fixation {
+        t: i64,
+        x: f64,
+        y: f64,
+    },
+    FixationEnd {
+        t: i64,
+        x: f64,
+        y: f64,
+        ms: i64,
+    },
+    DwellProgress {
+        t: i64,
+        target: String,
+        p: f64,
+    },
+    Dwell {
+        t: i64,
+        target: String,
+    },
+    DwellCancel {
+        t: i64,
+        target: String,
+    },
+    DwellRearmed {
+        t: i64,
+        target: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+impl PerceptionEvent {
+    pub fn parse(line: &str) -> Option<Self> {
+        serde_json::from_str(line).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sidecar_lines() {
+        let g = PerceptionEvent::parse(
+            r#"{"t":5,"type":"gate","state":"verify","prev":"armed","reason":"vad","score":0.33}"#,
+        );
+        assert_eq!(
+            g,
+            Some(PerceptionEvent::Gate {
+                t: 5,
+                state: GateState::Verify,
+                prev: GateState::Armed,
+                reason: "vad".into()
+            })
+        );
+        let d = PerceptionEvent::parse(r#"{"t":9,"type":"dwell","target":"companion"}"#);
+        assert!(matches!(d, Some(PerceptionEvent::Dwell { target, .. }) if target == "companion"));
+        let f = PerceptionEvent::parse(
+            r#"{"t":1,"type":"face","present":true,"yaw":3.1,"pitch":-2,"intent":0.1,"top":{"jawOpen":0.2},"fps":27}"#,
+        );
+        assert!(matches!(
+            f,
+            Some(PerceptionEvent::Face { present: true, .. })
+        ));
+        assert_eq!(
+            PerceptionEvent::parse(r#"{"t":1,"type":"calibrated","yaw0":1}"#),
+            Some(PerceptionEvent::Other)
+        );
+        assert_eq!(PerceptionEvent::parse("not json"), None);
+    }
+}

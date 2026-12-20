@@ -297,6 +297,9 @@ async fn launch(
         && (models.capabilities.speech_input || models.capabilities.brain_audio_output)
     {
         match audio::platform_audio() {
+            #[cfg(feature = "perception")]
+            Ok(audio) => Some(deskdive::perception::gate_microphone(audio)),
+            #[cfg(not(feature = "perception"))]
             Ok(audio) => Some(audio),
             Err(e) if resident => {
                 tracing::warn!("Daemon audio unavailable: {e}");

@@ -13,6 +13,8 @@ pub mod i18n;
 pub mod mcp;
 pub mod models;
 pub mod overlay;
+#[cfg(feature = "perception")]
+pub mod perception;
 #[cfg(target_os = "linux")]
 pub mod session;
 pub mod telemetry;

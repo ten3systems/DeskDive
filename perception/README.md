@@ -99,3 +99,16 @@ gaze, so dark LEDs on Linux are expected until Talon (or an engine) is running.
 127.0.0.1:47811 (`--talon-port` to change), about 90 frames a second. Talon's
 "no gaze" frames (exactly 0,0) are dropped, so losing tracking marks gaze invalid
 after 150 ms instead of jumping to the top-left corner.
+
+## DeskDive side (Rust, feature `perception`)
+
+```sh
+cargo build --release --features perception,wayland
+DESKDIVE_PERCEPTION=1 deskdive run          # or =/path/to/deskdive-perception.sock
+```
+
+With `DESKDIVE_PERCEPTION` set, DeskDive connects to ddperc's socket and gates the
+microphone: the Speech role gets silence unless ddperc's gate is `open`/`hold`. On
+`verify` audio is held, then released on `open` or dropped on `closed`. If ddperc
+isn't running or the socket drops, the gate stays closed (fail closed); DeskDive
+reconnects with backoff. Pre-roll: `DESKDIVE_PERCEPTION_PREROLL_MS` (default 2000).

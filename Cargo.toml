@@ -10,6 +10,8 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = ["tray"]
+# Consume ddperc (perception/) events: gated microphone, gaze dwell, fixations.
+perception = []
 tray = ["dep:zbus", "zbus/service"]
 wayland = [
     "dep:bitflags",

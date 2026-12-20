@@ -1,0 +1,77 @@
+//! Perception sidecar integration (feature `perception`).
+//!
+//! `ddperc` (perception/ in this repo) publishes NDJSON events on a local Unix
+//! socket: face signals, the speak-intent mic gate, gaze fixations and dwell.
+//! This module consumes them. It never injects input; anything a perception
+//! event triggers still goes through `control` (Owner/Gate) like other input.
+//!
+//! Enabled at runtime with `DESKDIVE_PERCEPTION=1` (default socket) or
+//! `DESKDIVE_PERCEPTION=/path/to.sock`. When enabled, the microphone is gated:
+//! the Speech role only ever receives audio while ddperc's gate is open, and
+//! receives silence otherwise. If ddperc is not running the gate stays closed
+//! (fail closed), so enabling perception can never make the mic *more* open.
+mod client;
+mod events;
+mod gated_audio;
+
+pub use client::{PerceptionClient, PerceptionHandle};
+pub use events::{GateState, PerceptionEvent};
+pub use gated_audio::GatedAudio;
+
+use std::path::PathBuf;
+
+pub const ENV: &str = "DESKDIVE_PERCEPTION";
+
+/// ddperc's default socket: `$XDG_RUNTIME_DIR/deskdive-perception.sock`,
+/// falling back to `/tmp/ddperc-<uid>/` like the sidecar does.
+pub fn default_socket_path() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/ddperc-{}", current_uid())));
+    base.join("deskdive-perception.sock")
+}
+
+fn current_uid() -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self")
+            .map(|m| m.uid())
+            .unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// Socket path if perception is enabled via `DESKDIVE_PERCEPTION`.
+pub fn enabled_socket() -> Option<PathBuf> {
+    let v = std::env::var_os(ENV)?;
+    let s = v.to_string_lossy();
+    match s.as_ref() {
+        "" | "0" | "false" | "off" => None,
+        "1" | "true" | "on" => Some(default_socket_path()),
+        _ => Some(PathBuf::from(v)),
+    }
+}
+
+/// If perception is enabled, start the client and gate `audio` with it.
+/// Pre-roll defaults to 2000 ms (`DESKDIVE_PERCEPTION_PREROLL_MS`), matching ddperc.
+pub fn gate_microphone(
+    audio: std::sync::Arc<dyn crate::audio::AudioBackend>,
+) -> std::sync::Arc<dyn crate::audio::AudioBackend> {
+    let Some(path) = enabled_socket() else {
+        return audio;
+    };
+    let preroll_ms = std::env::var("DESKDIVE_PERCEPTION_PREROLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2000);
+    tracing::info!(
+        "Perception enabled: microphone gated by {} (pre-roll {preroll_ms} ms)",
+        path.display()
+    );
+    let handle = PerceptionClient::spawn(path);
+    std::sync::Arc::new(GatedAudio::new(audio, handle.gate(), preroll_ms))
+}
