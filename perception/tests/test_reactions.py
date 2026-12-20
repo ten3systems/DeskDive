@@ -156,3 +156,24 @@ def test_server_refuses_bad_requests(server):
     assert req(base + "/clips/..%2Fsecret.mp4")[0] == 404
     assert req(base + "/clips/../../secret.mp4")[0] == 404
     assert not (d / "labels.jsonl").exists()
+
+
+def test_moments_near_cuts_are_dropped():
+    ev = [(30, 1.0, SMILE), (90, 1.0, SMILE), (150, 1.0, SMILE)]
+    lines = synth(ev) + [json.dumps({"kind": "cut", "t": 90_500})]
+    tr = R.load_track(lines)
+    cuts = R.load_cuts(lines)
+    assert cuts == [90_500]
+    peaks = sorted(round(m.peak_ms / 1000) for m in R.segment(tr, cuts=cuts) if m.kind == "reaction")
+    assert peaks == [30, 150]
+    assert all(not R.near_cut(m.start_ms, m.end_ms, cuts, 1000) for m in R.segment(tr, cuts=cuts))
+
+
+def test_layout_spans():
+    spans = R.load_layout([{"from_ms": 0, "to_ms": 1000, "crop": None},
+                           {"from_ms": 1000, "to_ms": 5000, "crop": [1, 2, 3, 4]}])
+    assert R.crop_at(spans, 500) == (True, None)
+    assert R.crop_at(spans, 1000) == (True, (1, 2, 3, 4))
+    assert R.crop_at(spans, 6000, "dflt") == (False, "dflt")
+    with pytest.raises(ValueError):
+        R.load_layout([{"from_ms": 0, "to_ms": 1000, "crop": None}, {"from_ms": 500, "to_ms": 900, "crop": None}])

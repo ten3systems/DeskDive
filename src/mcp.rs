@@ -708,6 +708,10 @@ async fn screenshot(
     if let Some(gaze) = crate::perception::gaze_context_json() {
         meta["gaze"] = gaze;
     }
+    #[cfg(feature = "perception")]
+    if let Some(expression) = crate::perception::expression_context_json() {
+        meta["expression"] = expression;
+    }
     Ok(json!({
         "content": [
             {"type": "text", "text": meta.to_string()},
@@ -804,6 +808,10 @@ async fn screenshot_encoded(
     #[cfg(feature = "perception")]
     if let Some(gaze) = crate::perception::gaze_context_json() {
         meta["gaze"] = gaze;
+    }
+    #[cfg(feature = "perception")]
+    if let Some(expression) = crate::perception::expression_context_json() {
+        meta["expression"] = expression;
     }
     Ok(json!({
         "content": [

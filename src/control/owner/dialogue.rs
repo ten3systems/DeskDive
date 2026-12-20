@@ -845,6 +845,9 @@ impl Owner {
     }
 
     pub(super) fn start_turn(&mut self, prompt: BrainInput) {
+        // Where the user is looking and their expression, as data for the model.
+        #[cfg(feature = "perception")]
+        let prompt = crate::perception::annotate_prompt(prompt);
         if let Some(brain) = &mut self.dialogue
             && brain.dormant
             && brain.connected()

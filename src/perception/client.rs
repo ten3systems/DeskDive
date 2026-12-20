@@ -34,11 +34,23 @@ pub struct GazeContext {
     pub at: Instant,
 }
 
+/// The user's current expression state, as reported by ddperc.
+#[derive(Clone, Debug)]
+pub struct ExpressionContext {
+    pub state: String,
+    pub reading: Option<String>,
+    pub confidence: f64,
+    pub talking: bool,
+    /// When this state started.
+    pub since: Instant,
+}
+
 #[derive(Clone)]
 pub struct PerceptionHandle {
     events: broadcast::Sender<PerceptionEvent>,
     gate: watch::Receiver<GateState>,
     gaze: watch::Receiver<Option<GazeContext>>,
+    expression: watch::Receiver<Option<ExpressionContext>>,
     connected: watch::Receiver<bool>,
     cancel: CancellationToken,
 }
@@ -53,6 +65,10 @@ impl PerceptionHandle {
     /// Latest gaze/window context, if one arrived while connected.
     pub fn gaze(&self) -> Option<GazeContext> {
         self.gaze.borrow().clone()
+    }
+    /// Latest expression state, if one arrived while connected.
+    pub fn expression(&self) -> Option<ExpressionContext> {
+        self.expression.borrow().clone()
     }
     pub fn connected(&self) -> watch::Receiver<bool> {
         self.connected.clone()
@@ -71,24 +87,46 @@ impl PerceptionClient {
         let (gate_tx, gate) = watch::channel(GateState::Closed);
         let (conn_tx, connected) = watch::channel(false);
         let (gaze_tx, gaze) = watch::channel(None);
+        let (expr_tx, expression) = watch::channel(None);
         let cancel = CancellationToken::new();
         let handle = PerceptionHandle {
             events: events.clone(),
             gate,
             gaze,
+            expression,
             connected,
             cancel: cancel.clone(),
         };
-        tokio::spawn(run(path, events, gate_tx, gaze_tx, conn_tx, cancel));
+        let sinks = Sinks {
+            events,
+            gate: gate_tx,
+            gaze: gaze_tx,
+            expression: expr_tx,
+        };
+        tokio::spawn(run(path, sinks, conn_tx, cancel));
         handle
+    }
+}
+
+struct Sinks {
+    events: broadcast::Sender<PerceptionEvent>,
+    gate: watch::Sender<GateState>,
+    gaze: watch::Sender<Option<GazeContext>>,
+    expression: watch::Sender<Option<ExpressionContext>>,
+}
+
+impl Sinks {
+    /// Everything derived from the stream is void once it stops.
+    fn clear(&self) {
+        self.gate.send_replace(GateState::Closed);
+        self.gaze.send_replace(None);
+        self.expression.send_replace(None);
     }
 }
 
 async fn run(
     path: PathBuf,
-    events: broadcast::Sender<PerceptionEvent>,
-    gate: watch::Sender<GateState>,
-    gaze: watch::Sender<Option<GazeContext>>,
+    sinks: Sinks,
     connected: watch::Sender<bool>,
     cancel: CancellationToken,
 ) {
@@ -102,10 +140,9 @@ async fn run(
         match stream {
             Ok(stream) => {
                 connected.send_replace(true);
-                let live = read_stream(stream, &events, &gate, &gaze, &cancel, STALE_AFTER).await;
+                let live = read_stream(stream, &sinks, &cancel, STALE_AFTER).await;
                 connected.send_replace(false);
-                gate.send_replace(GateState::Closed);
-                gaze.send_replace(None);
+                sinks.clear();
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -146,9 +183,7 @@ async fn run(
 /// Returns true if at least one line arrived (the sidecar was alive).
 async fn read_stream(
     stream: UnixStream,
-    events: &broadcast::Sender<PerceptionEvent>,
-    gate: &watch::Sender<GateState>,
-    gaze: &watch::Sender<Option<GazeContext>>,
+    sinks: &Sinks,
     cancel: &CancellationToken,
     stale_after: Duration,
 ) -> bool {
@@ -177,6 +212,12 @@ async fn read_stream(
         let Some(ev) = PerceptionEvent::parse(line.trim_end()) else {
             continue;
         };
+        let Sinks {
+            events,
+            gate,
+            gaze,
+            expression,
+        } = sinks;
         match &ev {
             PerceptionEvent::Gate { state, .. } => {
                 gate.send_replace(*state);
@@ -209,6 +250,21 @@ async fn read_stream(
                         at: Instant::now(),
                     });
                 });
+            }
+            PerceptionEvent::Expression {
+                state,
+                reading,
+                confidence,
+                talking,
+                ..
+            } => {
+                expression.send_replace(Some(ExpressionContext {
+                    state: state.clone(),
+                    reading: reading.clone(),
+                    confidence: *confidence,
+                    talking: *talking,
+                    since: Instant::now(),
+                }));
             }
             _ => {}
         }

@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--mic", default=None, help="sounddevice input device")
     ap.add_argument("--utt-dir", type=Path, default=Path.home() / ".cache/ddperc/utterances")
+    ap.add_argument("--no-expression", action="store_true", help="don't publish the live expression state")
     ap.add_argument("--feature-log", type=Path, help="append per-frame features (jsonl) for offline tuning")
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--echo", action="store_true", help="also print events to stdout")
@@ -107,6 +108,9 @@ def main(argv: list[str] | None = None) -> None:
              zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh])
     flog = a.feature_log.open("a") if a.feature_log else None
 
+    from .expression import ExpressionTracker
+
+    expr = None if a.no_expression else ExpressionTracker()
     last_face_t = -1
     last_heartbeat = 0
     last_face_emit = 0
@@ -141,6 +145,10 @@ def main(argv: list[str] | None = None) -> None:
                 last_face_t = f.t_ms
                 head.update(f.t_ms, f.yaw, f.pitch)
                 on_gate(gate.on_face(f))
+                if expr:
+                    xev = expr.push(f, talking=gate.releasing)
+                    if xev:
+                        bus.emit("expression", sticky="expression", **xev.fields())
                 if flog:
                     flog.write(json.dumps({"kind": "face", "t": f.t_ms, "present": f.present, "yaw": f.yaw, "pitch": f.pitch, "blend": f.blend, "gate": gate.state.value}) + "\n")
                 if now - last_face_emit >= FACE_EMIT_MS:

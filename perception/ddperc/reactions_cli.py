@@ -37,6 +37,23 @@ def parse_crop(s: str | None) -> tuple[int, int, int, int] | None:
     return x, y, w, h
 
 
+def crops_for(a):
+    """A function t_ms -> (on_screen, crop or None for whole frame), plus the layout spans.
+    --layout overrides --crop where its spans apply."""
+    crop = parse_crop(getattr(a, "crop", None))
+    spans = R.load_layout(json.loads(a.layout.read_text())) if getattr(a, "layout", None) else []
+
+    def at(t_ms: int):
+        found, c = R.crop_at(spans, t_ms, crop)
+        if found and c is None:
+            return False, None
+        return True, c
+    return at, spans
+
+
+CUT_DIFF = 28.0  # mean abs diff of a 64x36 grey thumbnail between samples (0-255)
+
+
 def out_dir(a) -> Path:
     if a.out:
         d = a.out
@@ -88,7 +105,8 @@ def cmd_extract(a) -> Path:
     from .face import ensure_model, head_angles
 
     d = out_dir(a)
-    crop = parse_crop(a.crop)
+    crop_at, spans = crops_for(a)
+    layout_edges = sorted(({b for _, b, _ in spans} | {a0 for a0, _, _ in spans}) - {0})
     model = ensure_model(CACHE)
     lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=str(model)),
@@ -104,9 +122,11 @@ def cmd_extract(a) -> Path:
     stride = max(1, round(src_fps / a.fps))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
     feats = d / "features.jsonl"
-    seen = present = 0
+    seen = present = cuts = 0
     t_wall = time.monotonic()
     last_t = -1
+    prev_thumb = None
+    edge_i = 0
     with feats.open("w") as f:
         i = 0
         while True:
@@ -123,6 +143,20 @@ def cmd_extract(a) -> Path:
                 t_ms = last_t + 1
             last_t = t_ms
             i += 1
+            # Speaker/layout cuts make the face jump; record them so segment can skip them.
+            thumb = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (64, 36), interpolation=cv2.INTER_AREA).astype(np.int16)
+            cut = prev_thumb is not None and float(np.abs(thumb - prev_thumb).mean()) > CUT_DIFF
+            prev_thumb = thumb
+            while edge_i < len(layout_edges) and layout_edges[edge_i] <= t_ms:
+                cut, edge_i = True, edge_i + 1
+            if cut:
+                cuts += 1
+                f.write(json.dumps({"kind": "cut", "t": t_ms}) + "\n")
+            on_screen, crop = crop_at(t_ms)
+            if not on_screen:
+                seen += 1
+                f.write(json.dumps({"kind": "face", "t": t_ms, "present": False, "absent": "layout"}) + "\n")
+                continue
             if crop:
                 x, y, w, h = crop
                 bgr = bgr[y:y + h, x:x + w]
@@ -145,8 +179,9 @@ def cmd_extract(a) -> Path:
                       + (f", ~{(total / stride - seen) / rate / 60:.0f} min left" if total else ""), flush=True)
     lm.close()
     cap.release()
-    print(f"{feats}: {seen} samples at ~{src_fps / stride:.1f} Hz, face in {present} ({100 * present / max(1, seen):.0f}%)")
-    meta = {"video": str(Path(a.video).resolve()), "crop": crop, "fps": src_fps / stride}
+    print(f"{feats}: {seen} samples at ~{src_fps / stride:.1f} Hz, face in {present} ({100 * present / max(1, seen):.0f}%), {cuts} cuts")
+    meta = {"video": str(Path(a.video).resolve()), "crop": parse_crop(a.crop),
+            "layout": str(a.layout.resolve()) if a.layout else None, "fps": src_fps / stride}
     (d / "source.json").write_text(json.dumps(meta, indent=2))
     return feats
 
@@ -156,15 +191,17 @@ def cmd_extract(a) -> Path:
 def cmd_segment(a) -> Path:
     d = out_dir(a)
     feats = a.features or d / "features.jsonl"
-    track = R.load_track(feats.read_text().splitlines())
+    lines = feats.read_text().splitlines()
+    track = R.load_track(lines)
+    cuts = R.load_cuts(lines)
     cfg = R.SegmentConfig(z=a.z, max_moments=a.max_moments)
-    moments = R.segment(track, cfg)
+    moments = R.segment(track, cfg, cuts)
     p = d / "moments.json"
     p.write_text(json.dumps({"labels": list(R.LABELS), "moments": [m.to_json() for m in moments]}, indent=1))
     by: dict[str, int] = {}
     for m in moments:
         by[m.proposal] = by.get(m.proposal, 0) + 1
-    print(f"{p}: {len(moments)} moments from {track.n} samples; proposals {by}")
+    print(f"{p}: {len(moments)} moments from {track.n} samples ({len(cuts)} cuts guarded); proposals {by}")
     return p
 
 
@@ -174,16 +211,17 @@ def cmd_clips(a) -> None:
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg not found")
     d = out_dir(a)
-    crop = parse_crop(a.crop)
+    crop_at, _ = crops_for(a)
     clips = d / "clips"
     clips.mkdir(exist_ok=True)
     data = json.loads((d / "moments.json").read_text())
-    vf = []
-    if crop:
-        x, y, w, h = crop
-        vf.append(f"crop={w}:{h}:{x}:{y}")
-    vf.append("scale=-2:360")
     for m in data["moments"]:
+        vf = []
+        _, crop = crop_at(m["peak_ms"])
+        if crop:
+            x, y, w, h = crop
+            vf.append(f"crop={w}:{h}:{x}:{y}")
+        vf.append("scale=-2:360")
         s = m["clip_start_ms"] / 1000
         dur = (m["clip_end_ms"] - m["clip_start_ms"]) / 1000
         out = clips / f"{m['id']}.mp4"
@@ -315,6 +353,7 @@ def main(argv=None) -> None:
             p.add_argument("video", type=Path)
         if crop:
             p.add_argument("--crop", help="X,Y,W,H of your tile in the recording (see `frames`)")
+            p.add_argument("--layout", type=Path, help='JSON spans [{"from_ms","to_ms","crop":[x,y,w,h]|null}] when your tile moves')
         p.add_argument("--out", type=Path, help="working dir (default ~/.cache/ddperc/reactions/<stem>)")
 
     p = sub.add_parser("frames"); common(p); p.add_argument("--count", type=int, default=6)

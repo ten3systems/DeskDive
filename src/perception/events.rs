@@ -109,6 +109,18 @@ pub enum PerceptionEvent {
         #[serde(default)]
         reason: String,
     },
+    /// Live expression state, relative to the user's own resting face.
+    /// Context only: nothing acts on it.
+    Expression {
+        t: i64,
+        state: String,
+        #[serde(default)]
+        reading: Option<String>,
+        #[serde(default)]
+        confidence: f64,
+        #[serde(default)]
+        talking: bool,
+    },
     #[serde(other)]
     Other,
 }
@@ -151,6 +163,12 @@ mod tests {
             Some(PerceptionEvent::Other)
         );
         assert_eq!(PerceptionEvent::parse("not json"), None);
+        let x = PerceptionEvent::parse(
+            r#"{"t":7,"type":"expression","state":"brows down","groups":{"brow_down":4.2},"reading":"concentrating","confidence":0.55,"talking":false}"#,
+        );
+        assert!(
+            matches!(x, Some(PerceptionEvent::Expression { state, reading: Some(r), .. }) if state == "brows down" && r == "concentrating")
+        );
         let m = PerceptionEvent::parse(
             r#"{"t":4,"type":"menu_select","id":"x","label":"X","command":"open notes"}"#,
         );

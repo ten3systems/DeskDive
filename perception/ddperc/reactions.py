@@ -104,7 +104,25 @@ class SegmentConfig:
     max_moments: int = 60
     neutral_frac: float = 0.15   # extra calm samples, so "neutral" gets labels too
     pad_ms: int = 1200           # clip padding each side of the active span
+    cut_guard_ms: int = 1000     # drop moments this close to a layout/speaker cut (face jumps, not expressions)
     seed: int = 7
+
+
+def load_cuts(lines: Iterable[str]) -> list[int]:
+    """Cut times (ms) recorded by `extract` as {"kind":"cut","t":...} lines."""
+    out = []
+    for line in lines:
+        if '"cut"' in line:
+            r = json.loads(line)
+            if r.get("kind") == "cut":
+                out.append(int(r["t"]))
+    return sorted(out)
+
+
+def near_cut(start_ms: int, end_ms: int, cuts: list[int], guard_ms: int) -> bool:
+    import bisect
+    i = bisect.bisect_left(cuts, start_ms - guard_ms)
+    return i < len(cuts) and cuts[i] <= end_ms + guard_ms
 
 
 def robust_baseline(t_ms: np.ndarray, x: np.ndarray, cfg: SegmentConfig) -> tuple[np.ndarray, np.ndarray]:
@@ -212,8 +230,9 @@ def propose(groups: dict[str, float], talking: bool) -> tuple[str, float, list[s
     return label, round(conf, 2), alts
 
 
-def segment(track: Track, cfg: SegmentConfig | None = None) -> list[Moment]:
+def segment(track: Track, cfg: SegmentConfig | None = None, cuts: list[int] | None = None) -> list[Moment]:
     cfg = cfg or SegmentConfig()
+    cuts = cuts or []
     if track.n == 0:
         return []
     zs = zscores(track, cfg)
@@ -242,6 +261,7 @@ def segment(track: Track, cfg: SegmentConfig | None = None) -> list[Moment]:
         else:
             merged.append({"start": s, "end": e, "groups": {name: pz}, "score": pz, "peak": pt})
     # Keep the strongest, spaced apart.
+    merged = [m for m in merged if not near_cut(m["start"], m["end"], cuts, cfg.cut_guard_ms)]
     merged.sort(key=lambda m: -m["score"])
     kept: list[dict] = []
     for m in merged:
@@ -262,7 +282,8 @@ def segment(track: Track, cfg: SegmentConfig | None = None) -> list[Moment]:
             groups=groups, talking=talking, proposal=label, confidence=conf, alternatives=alts,
             clip_start_ms=max(0, m["start"] - cfg.pad_ms), clip_end_ms=min(t_end, m["end"] + cfg.pad_ms),
         ))
-    moments.extend(_neutral_samples(track, any_active, moments, cfg))
+    moments.extend(m for m in _neutral_samples(track, any_active, moments, cfg)
+                   if not near_cut(m.start_ms, m.end_ms, cuts, cfg.cut_guard_ms))
     moments.sort(key=lambda m: m.peak_ms)
     for i, m in enumerate(moments):
         m.id = f"m{i + 1:03d}"
@@ -298,6 +319,30 @@ def _neutral_samples(track: Track, any_active: np.ndarray, taken: list[Moment], 
             kind="neutral",
         ))
     return out
+
+
+# ---- layout ------------------------------------------------------------------------------
+
+def load_layout(data) -> list[tuple[int, int, tuple[int, int, int, int] | None]]:
+    """[{"from_ms":0,"to_ms":780000,"crop":[x,y,w,h] or null}, ...] -> sorted spans.
+    null means you aren't on screen then; those frames count as no face."""
+    spans = []
+    for r in data:
+        crop = r.get("crop")
+        spans.append((int(r["from_ms"]), int(r["to_ms"]), tuple(int(v) for v in crop) if crop else None))
+    spans.sort()
+    for (a0, a1, _), (b0, _, _) in zip(spans, spans[1:]):
+        if b0 < a1:
+            raise ValueError(f"layout spans overlap at {b0} ms")
+    return spans
+
+
+def crop_at(spans, t_ms: int, default=None):
+    """(found, crop) for time t: found is False outside every span."""
+    for a, b, crop in spans:
+        if a <= t_ms < b:
+            return True, crop
+    return False, default
 
 
 # ---- label store -------------------------------------------------------------------------
