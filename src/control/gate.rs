@@ -305,6 +305,99 @@ fn has_control_key(text: &str) -> bool {
     text.contains(['\r', '\n', '\x08', '\x7f'])
 }
 
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '.' && c != '-')
+        .map(|w| w.trim_matches(['.', '-']).to_string())
+        .filter(|w| w.len() >= 2)
+        .collect()
+}
+
+/// Whether `update` is plainly what the person asked for in `command` (their own
+/// typed or spoken words), so it runs without a card. Nothing destructive, no
+/// shell words, and no Enter in a terminal ever qualifies: those still get a card,
+/// as does anything the command doesn't name (which is how an injected step shows).
+pub(super) fn asked(update: &Update, command: &str, terminal_focused: bool) -> bool {
+    let said = words(command);
+    let names = |target: &str| {
+        words(target)
+            .iter()
+            .filter(|w| {
+                !matches!(
+                    w.as_str(),
+                    "the" | "window" | "app" | "application" | "https" | "http" | "www"
+                )
+            })
+            .any(|w| said.contains(w))
+    };
+    if destructive(command) && !matches!(update, Update::SemanticAction { .. }) {
+        // "delete the file" still gets its card for the key or click that deletes.
+        return false;
+    }
+    match update {
+        Update::SemanticAction {
+            intent,
+            target,
+            expected_effect,
+        } => {
+            matches!(
+                intent.to_ascii_lowercase().as_str(),
+                "launch_app" | "open_url" | "focus_window"
+            ) && !shell(target)
+                && !destructive(intent)
+                && !destructive(expected_effect)
+                && (!destructive(target) || intent.eq_ignore_ascii_case("focus_window"))
+                && names(target)
+        }
+        Update::Ready(Action::Key { chord }) => {
+            let keys = chord.join("+").to_ascii_lowercase();
+            let enter = matches!(keys.as_str(), "enter" | "return" | "kp_enter");
+            let new_terminal = matches!(keys.as_str(), "ctrl+alt+t" | "control+alt+t");
+            (enter
+                && !terminal_focused
+                && said.iter().any(|w| {
+                    matches!(
+                        w.as_str(),
+                        "enter"
+                            | "return"
+                            | "search"
+                            | "go"
+                            | "open"
+                            | "navigate"
+                            | "visit"
+                            | "load"
+                    )
+                }))
+                || (new_terminal && said.iter().any(|w| w == "terminal"))
+        }
+        _ => false,
+    }
+}
+
+/// A terminal window is in front: Enter there runs whatever is on the line.
+pub(super) fn terminal_focused(observation: &Observation) -> bool {
+    observation.active_window.as_ref().is_some_and(|w| {
+        let text = format!("{} {}", w.title, w.app.as_deref().unwrap_or("")).to_lowercase();
+        [
+            "terminal",
+            "kitty",
+            "konsole",
+            "alacritty",
+            "xterm",
+            "tilix",
+            "foot",
+            "wezterm",
+            "ghostty",
+            "console",
+            "bash",
+            "zsh",
+            "ssh",
+        ]
+        .iter()
+        .any(|t| text.contains(t))
+    })
+}
+
 pub(super) fn requires_review(update: &Update) -> bool {
     match update {
         Update::Ready(Action::Key { chord }) => {
@@ -353,6 +446,12 @@ pub(super) fn requires_review(update: &Update) -> bool {
                 ..
             },
         ) => destructive(label),
+        // Bringing a window forward runs nothing; what follows in it is reviewed on its own.
+        Update::SemanticAction { intent, target, .. }
+            if intent.eq_ignore_ascii_case("focus_window") =>
+        {
+            shell(target)
+        }
         Update::SemanticAction {
             intent,
             target,
@@ -574,6 +673,50 @@ mod tests {
         Update::Ready(Action::Key {
             chord: keys.iter().map(|k| (*k).to_owned()).collect(),
         })
+    }
+
+    fn semantic(intent: &str, target: &str) -> Update {
+        Update::SemanticAction {
+            intent: intent.into(),
+            target: target.into(),
+            expected_effect: "it opens".into(),
+        }
+    }
+
+    #[test]
+    fn what_was_asked_runs_without_a_card_and_the_rest_keeps_it() {
+        assert!(asked(
+            &semantic("launch_app", "Firefox"),
+            "Open Firefox.",
+            false
+        ));
+        assert!(asked(
+            &semantic("focus_window", "TURBO Terminal"),
+            "switch to the terminal",
+            false
+        ));
+        assert!(asked(
+            &semantic("open_url", "https://example.com"),
+            "go to example.com",
+            false
+        ));
+        assert!(asked(&key(&["Return"]), "go to example.com", false));
+        // Not what was said, or risky, or Enter in a terminal: the card stays.
+        assert!(!asked(
+            &semantic("launch_app", "gnome-terminal"),
+            "open firefox",
+            false
+        ));
+        assert!(!asked(
+            &semantic("open_url", "https://evil.example"),
+            "go to example.com",
+            false
+        ));
+        assert!(!asked(&key(&["Return"]), "go to example.com", true));
+        assert!(!asked(&key(&["Return"]), "type hello world", false));
+        assert!(!asked(&key(&["Delete"]), "delete the line", false));
+        assert!(!asked(&semantic("launch_app", "rm"), "run rm", false));
+        assert!(!requires_review(&semantic("focus_window", "Terminal")));
     }
 
     #[test]

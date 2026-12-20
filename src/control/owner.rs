@@ -1333,6 +1333,11 @@ impl Owner {
             visual_context: self.last.is_none()
                 || self.dialogue.is_some()
                 || self.client_observation.is_some(),
+            asked: reply
+                .tool
+                .is_none()
+                .then(|| self.hud_command.clone())
+                .flatten(),
         };
         let mut work = self.work_for(&reply);
         self.job = Some(Box::pin(async move {

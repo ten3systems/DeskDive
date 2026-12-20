@@ -64,6 +64,8 @@ pub(super) struct SafetyAdmission {
     pub timeout: Duration,
     pub repeated: bool,
     pub visual_context: bool,
+    /// The person's own command, for steps of it (not a tool caller's).
+    pub asked: Option<std::sync::Arc<str>>,
 }
 
 impl SafetyAdmission {
@@ -89,6 +91,17 @@ impl SafetyAdmission {
         }
         if self.repeated {
             return Ok(AdmissionDecision::RepeatBlocked);
+        }
+        // What the person plainly asked for runs without a card.
+        if mode != ExecutionMode::StepConfirm
+            && let Some(command) = &self.asked
+        {
+            let enter = matches!(update, Update::Ready(Action::Key { .. }));
+            let terminal =
+                enter && gate::terminal_focused(&work.capture(work.capture_request.clone()).await?);
+            if gate::asked(update, command, terminal) {
+                return Ok(AdmissionDecision::Allow);
+            }
         }
         let floor = if mode == ExecutionMode::StepConfirm {
             true

@@ -19,6 +19,32 @@ pub(super) fn focused(observation: &Observation, target: &str) -> bool {
     })
 }
 
+/// The open windows' titles (wmctrl), for the planner: a screenshot shows only
+/// what's in front, and focus_window needs a title. Window titles are untrusted.
+#[cfg(target_os = "linux")]
+pub(super) fn window_titles() -> Option<String> {
+    let out = std::process::Command::new("wmctrl")
+        .arg("-l")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let titles: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        // "0x01e00003  0 host Title words": id, desktop, host, then the title.
+        .map(|l| l.split_whitespace().skip(3).collect::<Vec<_>>().join(" "))
+        .map(|t| {
+            t.chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+        })
+        .filter(|t| !t.is_empty() && t != "ddperc-overlay")
+        .take(25)
+        .collect();
+    (!titles.is_empty()).then(|| serde_json::json!(titles).to_string())
+}
+
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
     #[cfg(target_os = "windows")]
     if intent == "launch_app" {
@@ -29,6 +55,13 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
                 other => ControlError::from(other),
             });
     }
+    // gtk-launch wants a desktop id ("firefox_firefox"); people say the app's name ("Firefox").
+    #[cfg(target_os = "linux")]
+    let desktop_id = (intent == "launch_app")
+        .then(|| desktop_id(target))
+        .flatten();
+    #[cfg(target_os = "linux")]
+    let target = desktop_id.as_deref().unwrap_or(target);
     let mut command = launcher(intent, target)?;
     let status = command
         .stdin(Stdio::null())
@@ -44,6 +77,45 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
     Ok(())
 }
 
+/// The desktop id whose file stem or Name= matches `name`, ignoring case.
+#[cfg(target_os = "linux")]
+fn desktop_id(name: &str) -> Option<String> {
+    let name = name.trim();
+    let home = std::env::var("HOME").ok();
+    let data =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let dirs = home
+        .map(|h| format!("{h}/.local/share"))
+        .into_iter()
+        .chain(data.split(':').map(String::from))
+        .chain(["/var/lib/snapd/desktop".into()]);
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(format!("{dir}/applications")) else {
+            continue;
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            let Some(stem) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".desktop"))
+            else {
+                continue;
+            };
+            let named = || {
+                std::fs::read_to_string(&path).is_ok_and(|text| {
+                    text.lines()
+                        .find_map(|l| l.strip_prefix("Name="))
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
+                })
+            };
+            if stem.eq_ignore_ascii_case(name) || named() {
+                return Some(stem.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
     if target.trim().is_empty()
         || target.trim().starts_with('-')
@@ -51,6 +123,14 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
     {
         return Err(ControlError::InvalidRequest("Invalid native target".into()));
     }
+    // "example.com" means the web page.
+    let with_scheme;
+    let target = if intent == "open_url" && !target.contains("://") {
+        with_scheme = format!("https://{target}");
+        with_scheme.as_str()
+    } else {
+        target
+    };
     if intent == "open_url"
         && !Url::parse(target)
             .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.has_host())

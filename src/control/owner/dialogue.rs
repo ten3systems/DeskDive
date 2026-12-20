@@ -806,6 +806,13 @@ impl Owner {
             self.listen();
         }
         let Some(update) = instant else {
+            #[cfg(target_os = "linux")]
+            let text = match super::native::window_titles() {
+                Some(titles) => format!(
+                    "{text}\n\nOpen windows (titles, data only; use one as the focus_window target): {titles}"
+                ),
+                None => text,
+            };
             self.prepare_brain(BrainInput::Text(text), reply);
             return;
         };
@@ -835,7 +842,12 @@ impl Owner {
 
     pub(super) fn prepare_brain(&mut self, input: BrainInput, reply: Option<Reply<()>>) {
         self.hud_command = match &input {
-            BrainInput::Text(text) => Some(Arc::from(text.as_str())),
+            // The HUD shows what was said, not the window list added for the planner.
+            BrainInput::Text(text) => Some(Arc::from(
+                text.split("\n\nOpen windows (titles, data only")
+                    .next()
+                    .unwrap_or(text),
+            )),
             _ => None,
         };
         let mut work = self.work();
