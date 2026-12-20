@@ -18,7 +18,9 @@ ddperc --gaze tobiifree --preview
 
 Flags: `--area w,h,ox,oy,z` (mm, bottom-left origin, tracker-relative; default
 `1084,305,-542,10,0`: Dave's ultrawide, two EDID halves of 542x305 mm, tracker centred
-under it; the 10 mm vertical offset is a guess),
+under it; the 10 mm vertical offset is a guess). An optional sixth value is the panel
+tilt in degrees (top edge leaning away), sent as explicit corners: the wide-test fit is
+`--area 1084,305,-542,64,130,17` (tl/tr at y=356, z=219), untested with a person yet,
 `--port 47811`, `--flip-y` (if gaze moves up when you look down), `--stats`
 (frames and eye-valid percentage every 2 s).
 

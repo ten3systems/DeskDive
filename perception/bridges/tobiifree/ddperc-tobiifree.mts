@@ -9,10 +9,11 @@
 //
 // Run (tracker must not be held by Talon or another program):
 //   TOBIIFREE_DIR=~/Projects/prototypes/tobiifree npx tsx ddperc-tobiifree.mts \
-//     [--area 1084,305,-542,10,0] [--port 47811] [--flip-y] [--stats]
+//     [--area 1084,305,-542,10,0[,tiltDeg]] [--port 47811] [--flip-y] [--stats]
 //
 // --area is the display area in mm, tracker-relative: w,h,ox,oy,z where
-// (ox,oy) is the bottom-left corner. It is set on EVERY start, because the
+// (ox,oy) is the bottom-left corner, plus an optional tilt in degrees (sent
+// as explicit corners via setDisplayAreaCorners). It is set on EVERY start, because the
 // tracker otherwise keeps a tiny default area and finds no eyes. The readback
 // right after setting is stale until a reconnect, so we don't verify it here.
 import dgram from 'node:dgram';
@@ -31,8 +32,24 @@ function arg(name: string, def?: string): string | undefined {
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
 const port = Number(arg('port', '47811'));
-const [w, h, ox, oy, z] = (arg('area', '1084,305,-542,10,0') as string).split(',').map(Number);
+const [w, h, ox, oy, z, tiltDeg = 0] = (arg('area', '1084,305,-542,10,0') as string).split(',').map(Number);
 const area: DisplayRect = { w, h, ox, oy, z };
+
+// Optional 6th --area value: panel tilt in degrees, positive = top edge leans
+// away from the user. The bottom edge stays at (ox..ox+w, oy, z); the top edge
+// is h mm further along the tilted panel: +h*cos(t) in y, +h*sin(t) in z.
+type Vec3 = { x: number; y: number; z: number };
+function tiltedCorners(r: DisplayRect, deg: number): { tl: Vec3; tr: Vec3; bl: Vec3 } {
+  const t = (deg * Math.PI) / 180;
+  const topY = r.oy + r.h * Math.cos(t);
+  const topZ = r.z + r.h * Math.sin(t);
+  return {
+    tl: { x: r.ox, y: topY, z: topZ },
+    tr: { x: r.ox + r.w, y: topY, z: topZ },
+    bl: { x: r.ox, y: r.oy, z: r.z },
+  };
+}
+const corners = tiltDeg ? tiltedCorners(area, tiltDeg) : undefined;
 const flipY = flag('flip-y');
 const showStats = flag('stats');
 const dir = (process.env.TOBIIFREE_DIR ?? '~/Projects/prototypes/tobiifree').replace(/^~/, os.homedir());
@@ -43,8 +60,11 @@ const sock = dgram.createSocket('udp4');
 const send = (m: object) => sock.send(JSON.stringify(m), port, '127.0.0.1');
 
 const tracker = await Tobii.fromUsb({ requestTimeoutMs: 5000 });
-await tracker.setDisplayArea(area);
-console.error(`tobiifree: display area set ${JSON.stringify(area)}; relaying to udp 127.0.0.1:${port}${flipY ? ' (y flipped)' : ''}`);
+if (corners) await tracker.setDisplayAreaCorners(corners);
+else await tracker.setDisplayArea(area);
+const fmt = (v: Vec3) => `(${v.x.toFixed(0)},${v.y.toFixed(0)},${v.z.toFixed(0)})`;
+const desc = corners ? `corners tl${fmt(corners.tl)} tr${fmt(corners.tr)} bl${fmt(corners.bl)} (tilt ${tiltDeg}°)` : JSON.stringify(area);
+console.error(`tobiifree: display area set ${desc}; relaying to udp 127.0.0.1:${port}${flipY ? ' (y flipped)' : ''}`);
 
 let frames = 0, bothValid = 0, anyValid = 0;
 const unsub = tracker.subscribeToGaze((s: GazeSample) => {
