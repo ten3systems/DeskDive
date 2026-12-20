@@ -117,6 +117,36 @@ class X11Mouse:
         return GazeSample(t_ms, float(p.root_x), float(p.root_y))
 
 
+class PolyCorrection:
+    """Software gaze correction fitted on a target test.
+
+    Works in mm about the display-area centre: X=(x-0.5)*w_mm, Y=(y-0.5)*h_mm,
+    terms [1, X, Y, X^3/1e5, X^2*Y/1e5, X*Y/1e2]; X' and Y' are dot products
+    with the fitted coefficients, then mapped back to 0..1.
+    Loaded from a local JSON file: {"w_mm":1084,"h_mm":305,"x":[6 floats],"y":[6 floats]}.
+    """
+
+    def __init__(self, w_mm: float, h_mm: float, cx: list[float], cy: list[float]):
+        if len(cx) != 6 or len(cy) != 6:
+            raise ValueError("correction needs 6 coefficients for x and for y")
+        self.w, self.h, self.cx, self.cy = w_mm, h_mm, cx, cy
+
+    @classmethod
+    def load(cls, path: str) -> "PolyCorrection":
+        import json
+
+        with open(path) as fh:
+            m = json.load(fh)
+        return cls(float(m["w_mm"]), float(m["h_mm"]), [float(v) for v in m["x"]], [float(v) for v in m["y"]])
+
+    def __call__(self, nx: float, ny: float) -> tuple[float, float]:
+        X, Y = (nx - 0.5) * self.w, (ny - 0.5) * self.h
+        terms = (1.0, X, Y, X**3 / 1e5, X * X * Y / 1e5, X * Y / 1e2)
+        Xc = sum(c * t for c, t in zip(self.cx, terms))
+        Yc = sum(c * t for c, t in zip(self.cy, terms))
+        return Xc / self.w + 0.5, Yc / self.h + 0.5
+
+
 class UdpGaze:
     """Gaze relayed over local UDP by a separate tracker process.
 
@@ -128,7 +158,8 @@ class UdpGaze:
                    sends explicit valid=false when no eye is found
     """
 
-    def __init__(self, screen_w: int, screen_h: int, port: int = 47811, name: str = "udp", zero_is_invalid: bool = False):
+    def __init__(self, screen_w: int, screen_h: int, port: int = 47811, name: str = "udp", zero_is_invalid: bool = False,
+                 correction: Optional[PolyCorrection] = None):
         import json
         import socket
         import threading
@@ -136,6 +167,7 @@ class UdpGaze:
 
         self.name = name
         self.w, self.h = screen_w, screen_h
+        self.correction = correction
         self._latest: Optional[tuple[int, float, float, bool]] = None
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("127.0.0.1", port))
@@ -162,6 +194,8 @@ class UdpGaze:
         ts, nx, ny, valid = self._latest
         if not valid:
             return GazeSample(ts, 0.0, 0.0, valid=False)
+        if self.correction:
+            nx, ny = self.correction(nx, ny)
         nx, ny = min(max(nx, 0.0), 1.0), min(max(ny, 0.0), 1.0)
         return GazeSample(ts, nx * (self.w - 1), ny * (self.h - 1), valid=t_ms - ts < 150)
 
@@ -170,8 +204,8 @@ def TalonGaze(screen_w: int, screen_h: int, port: int = 47811) -> UdpGaze:
     return UdpGaze(screen_w, screen_h, port, name="talon", zero_is_invalid=True)
 
 
-def TobiifreeGaze(screen_w: int, screen_h: int, port: int = 47811) -> UdpGaze:
-    return UdpGaze(screen_w, screen_h, port, name="tobiifree")
+def TobiifreeGaze(screen_w: int, screen_h: int, port: int = 47811, correction: Optional[PolyCorrection] = None) -> UdpGaze:
+    return UdpGaze(screen_w, screen_h, port, name="tobiifree", correction=correction)
 
 
 def x11_available() -> bool:
@@ -238,6 +272,12 @@ class Rect:
     y: int
     w: int
     h: int
+
+    def grown_to(self, size: int) -> "Rect":
+        """Square of `size` px centred on this rect (never smaller than it)."""
+        w, h = max(size, self.w), max(size, self.h)
+        cx, cy = self.x + self.w // 2, self.y + self.h // 2
+        return Rect(cx - w // 2, cy - h // 2, w, h)
 
     def contains(self, px: float, py: float, pad: int = 0) -> bool:
         return self.x - pad <= px < self.x + self.w + pad and self.y - pad <= py < self.y + self.h + pad

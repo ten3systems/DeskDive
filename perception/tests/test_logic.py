@@ -165,3 +165,32 @@ def test_udp_gaze_sources():
     tx.sendto(json.dumps({"x": 0.5, "y": 0.5}).encode(), ("127.0.0.1", 47991)); time.sleep(0.05)
     tx.sendto(json.dumps({"x": 0.0, "y": 0.0}).encode(), ("127.0.0.1", 47991)); time.sleep(0.05)
     assert round(tg.sample(now()).x) == 500  # sentinel dropped
+
+
+def test_poly_correction_identity_and_turbo_fit():
+    from ddperc.gaze import PolyCorrection, Rect
+
+    ident = PolyCorrection(1084, 305, [0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0])
+    assert ident(0.3, 0.7) == (0.3, 0.7) or all(abs(a - b) < 1e-12 for a, b in zip(ident(0.3, 0.7), (0.3, 0.7)))
+    fit = PolyCorrection(1084, 305, [1.8661, 1.0206, 0.0142, -0.0427, -0.0013, 0.0013],
+                         [-2.8155, 0.0217, 1.0, -0.0023, -0.078, -0.0002])
+    x, y = fit(0.5, 0.5)  # centre: only the constant terms
+    assert abs(x - (0.5 + 1.8661 / 1084)) < 1e-9 and abs(y - (0.5 - 2.8155 / 305)) < 1e-9
+    # right edge (+499 mm): the cubic term pulls the outward overshoot back in
+    xe, _ = fit(0.5 + 499 / 1084, 0.5)
+    assert xe < 0.5 + 499 / 1084 * 1.0206
+
+    z = Rect(100, 100, 96, 96).grown_to(240)
+    assert (z.w, z.h) == (240, 240) and z.x + z.w // 2 == 148 and z.y + z.h // 2 == 148
+
+
+def test_udp_gaze_applies_correction():
+    import json, socket, time
+    from ddperc.gaze import PolyCorrection, TobiifreeGaze
+
+    shift = PolyCorrection(1000, 500, [100, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0])  # +100 mm in x = +0.1
+    g = TobiifreeGaze(1001, 501, 47992, shift)
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(json.dumps({"x": 0.5, "y": 0.5, "valid": True}).encode(), ("127.0.0.1", 47992))
+    time.sleep(0.05)
+    s = g.sample(int(time.monotonic() * 1000))
+    assert round(s.x) == 600 and round(s.y) == 250

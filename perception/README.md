@@ -28,6 +28,12 @@ Watch events from another terminal:
 socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/deskdive-perception.sock
 ```
 
+Gaze correction for tobiifree: `--gaze-correction corr.json` with
+`{"w_mm":1084,"h_mm":305,"x":[6 coeffs],"y":[6 coeffs]}` (terms `[1, X, Y, X^3/1e5, X^2*Y/1e5, X*Y/1e2]`
+on mm about the display centre). Fitted per rig and person, so it stays outside the repo.
+The companion's gaze activation zone is `--activation-px 240` (about 51 mm on this panel),
+larger than the 96 px sprite, because 96 px is only 20 mm, about the tracker's edge error.
+
 Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X11 only),
 `--gaze tobiifree` / `--gaze talon` (Tobii, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
 `--feature-log feats.jsonl` (per-frame blendshapes and VAD frames for tuning the gate offline).

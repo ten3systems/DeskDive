@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from .events import EventBus
-from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
+from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 
 TICK_S = 1 / 60
@@ -32,6 +32,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--gaze", choices=["head", "tobiifree", "talon", "mouse-x11", "none"], default="head")
     ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: bottom-right 96px)")
     ap.add_argument("--gaze-port", "--talon-port", dest="talon_port", type=int, default=47811, help="UDP port the tobiifree bridge or Talon script sends to")
+    ap.add_argument("--gaze-correction", type=Path, help="JSON polynomial correction for tobiifree gaze (local, per rig/person)")
+    ap.add_argument("--activation-px", type=int, default=240,
+                    help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
     ap.add_argument("--dwell-ms", type=int, default=400)
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--mic", default=None, help="sounddevice input device")
@@ -56,7 +59,8 @@ def main(argv: list[str] | None = None) -> None:
     if a.gaze == "head":
         source = head
     elif a.gaze == "tobiifree":
-        source = TobiifreeGaze(sw, sh, a.talon_port)
+        corr = PolyCorrection.load(str(a.gaze_correction)) if a.gaze_correction else None
+        source = TobiifreeGaze(sw, sh, a.talon_port, corr)
     elif a.gaze == "talon":
         source = TalonGaze(sw, sh, a.talon_port)
     elif a.gaze == "mouse-x11":
@@ -73,12 +77,13 @@ def main(argv: list[str] | None = None) -> None:
 
     bus = EventBus(echo=a.echo)
     bus.start()
-    print(f"events: {bus.path}  gaze={a.gaze}  companion={companion}")
+    print(f"events: {bus.path}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
 
     gate = MicGate(IntentConfig())
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
-    dwell = DwellTarget("companion", companion, dwell_ms=a.dwell_ms)
+    activation = companion.grown_to(a.activation_px)
+    dwell = DwellTarget("companion", activation, dwell_ms=a.dwell_ms)
     flog = a.feature_log.open("a") if a.feature_log else None
 
     last_face_t = -1
@@ -143,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
             if a.preview:
                 from .preview import draw
 
-                key = draw(face, gate, gaze_pt, companion, (sw, sh), last_progress)
+                key = draw(face, gate, gaze_pt, companion, (sw, sh), last_progress, activation)
                 if key == ord("q"):
                     break
                 if key == ord("c"):

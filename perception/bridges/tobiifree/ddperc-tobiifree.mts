@@ -9,7 +9,8 @@
 //
 // Run (tracker must not be held by Talon or another program):
 //   TOBIIFREE_DIR=~/Projects/prototypes/tobiifree npx tsx ddperc-tobiifree.mts \
-//     [--area 1084,305,-542,10,0[,tiltDeg]] [--port 47811] [--flip-y] [--stats]
+//     [--area 1084,305,-542,10,0[,tiltDeg]] [--calibration calibration.bin]
+//     [--port 47811] [--flip-y] [--stats]
 //
 // --area is the display area in mm, tracker-relative: w,h,ox,oy,z where
 // (ox,oy) is the bottom-left corner, plus an optional tilt in degrees (sent
@@ -17,6 +18,7 @@
 // tracker otherwise keeps a tiny default area and finds no eyes. The readback
 // right after setting is stale until a reconnect, so we don't verify it here.
 import dgram from 'node:dgram';
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -51,6 +53,7 @@ function tiltedCorners(r: DisplayRect, deg: number): { tl: Vec3; tr: Vec3; bl: V
 }
 const corners = tiltDeg ? tiltedCorners(area, tiltDeg) : undefined;
 const flipY = flag('flip-y');
+const calibrationPath = arg('calibration')?.replace(/^~/, os.homedir());
 const showStats = flag('stats');
 const dir = (process.env.TOBIIFREE_DIR ?? '~/Projects/prototypes/tobiifree').replace(/^~/, os.homedir());
 
@@ -64,6 +67,13 @@ if (corners) await tracker.setDisplayAreaCorners(corners);
 else await tracker.setDisplayArea(area);
 const fmt = (v: Vec3) => `(${v.x.toFixed(0)},${v.y.toFixed(0)},${v.z.toFixed(0)})`;
 const desc = corners ? `corners tl${fmt(corners.tl)} tr${fmt(corners.tr)} bl${fmt(corners.bl)} (tilt ${tiltDeg}°)` : JSON.stringify(area);
+// Re-apply a saved personal calibration on every start, after the display
+// area (the blob is calibrated against it). Personal data: keep it out of git.
+if (calibrationPath) {
+  const blob = new Uint8Array(await readFile(calibrationPath));
+  await tracker.calApply(blob);
+  console.error(`tobiifree: calibration applied from ${calibrationPath} (${blob.byteLength} bytes)`);
+}
 console.error(`tobiifree: display area set ${desc}; relaying to udp 127.0.0.1:${port}${flipY ? ' (y flipped)' : ''}`);
 
 let frames = 0, bothValid = 0, anyValid = 0;

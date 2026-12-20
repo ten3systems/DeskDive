@@ -21,3 +21,5 @@ Thumbs.db
 
 # perception sidecar build metadata
 perception/*.egg-info/
+perception/**/calibration*.bin
+perception/**/gaze-correction*.json

@@ -9,7 +9,7 @@ from .intent import Gate
 GATE_COLOURS = {Gate.CLOSED: (80, 80, 80), Gate.ARMED: (0, 200, 255), Gate.OPEN: (0, 220, 0), Gate.HOLD: (0, 140, 0)}
 
 
-def draw(face, gate, gaze, companion, screen, dwell_progress) -> int:
+def draw(face, gate, gaze, companion, screen, dwell_progress, activation=None) -> int:
     img = face.latest_bgr
     if img is None:
         return cv2.waitKey(1) & 0xFF
@@ -34,6 +34,9 @@ def draw(face, gate, gaze, companion, screen, dwell_progress) -> int:
     k = mw / sw
     c = companion
     cv2.rectangle(mm, (int(c.x * k), int(c.y * k)), (int((c.x + c.w) * k), int((c.y + c.h) * k)), (255, 180, 0), 1)
+    if activation is not None:
+        z = activation
+        cv2.rectangle(mm, (int(z.x * k), int(z.y * k)), (int((z.x + z.w) * k), int((z.y + z.h) * k)), (120, 90, 0), 1)
     if dwell_progress > 0:
         cx, cy = int((c.x + c.w / 2) * k), int((c.y + c.h / 2) * k)
         cv2.ellipse(mm, (cx, cy), (12, 12), -90, 0, 360 * dwell_progress, (255, 180, 0), 2)
