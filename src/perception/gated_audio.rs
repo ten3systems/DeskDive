@@ -14,7 +14,7 @@ use std::{collections::VecDeque, sync::Arc};
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
 use tokio::sync::{mpsc, watch};
 
-use super::events::GateState;
+use super::{client::SleepState, events::GateState};
 use crate::audio::{AudioBackend, AudioError, Pcm, PlaybackPosition};
 use crate::models::PlaybackKey;
 
@@ -26,6 +26,7 @@ pub struct GatedAudio {
     inner: Arc<dyn AudioBackend>,
     gate: watch::Receiver<GateState>,
     mic: watch::Receiver<Option<String>>,
+    sleep: watch::Receiver<SleepState>,
     preroll_samples: usize,
 }
 
@@ -34,12 +35,14 @@ impl GatedAudio {
         inner: Arc<dyn AudioBackend>,
         gate: watch::Receiver<GateState>,
         mic: watch::Receiver<Option<String>>,
+        sleep: watch::Receiver<SleepState>,
         preroll_ms: u32,
     ) -> Self {
         Self {
             inner,
             gate,
             mic,
+            sleep,
             preroll_samples: RATE * preroll_ms as usize / 1000,
         }
     }
@@ -104,11 +107,20 @@ impl GateCore {
     }
 }
 
+/// Silence at the microphone's pace, for recognisers that need time to pass.
+fn silence() -> BoxStream<'static, Result<Pcm, AudioError>> {
+    futures::stream::repeat_with(|| ())
+        .then(|()| tokio::time::sleep(std::time::Duration::from_millis(20)))
+        .map(|()| Ok(vec![0; RATE / 50]))
+        .boxed()
+}
+
 impl AudioBackend for GatedAudio {
     fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
         let backend = self.inner.clone();
         let mut mic = self.mic.clone();
         let mut gate = self.gate.clone();
+        let mut sleep = self.sleep.clone();
         let preroll = self.preroll_samples;
         let mut core = GateCore::new(preroll);
         let (tx, mut rx) = mpsc::channel::<Result<Pcm, AudioError>>(64);
@@ -117,11 +129,28 @@ impl AudioBackend for GatedAudio {
                 Some(s) => backend.capture_16k_from(&s),
                 None => backend.capture_16k(),
             };
-            let mut inner = open(mic.borrow_and_update().clone());
+            let mut asleep = sleep.borrow_and_update().asleep;
+            let mut inner = if asleep {
+                silence()
+            } else {
+                open(mic.borrow_and_update().clone())
+            };
             loop {
                 let chunk = tokio::select! {
                     // Errors only once the client is gone; the current mic then stays.
-                    Ok(()) = mic.changed() => {
+                    // Asleep, the microphone is really closed, and nothing
+                    // heard before the sleep is kept for after it.
+                    Ok(()) = sleep.changed() => {
+                        let now = sleep.borrow_and_update().asleep;
+                        if now != asleep {
+                            asleep = now;
+                            tracing::info!("Perception: {}", if now { "asleep, microphone closed" } else { "awake" });
+                            core = GateCore::new(preroll);
+                            inner = if now { silence() } else { open(mic.borrow_and_update().clone()) };
+                        }
+                        continue;
+                    }
+                    Ok(()) = mic.changed(), if !asleep => {
                         // Audio from the old microphone must not follow into the new one.
                         let source = mic.borrow_and_update().clone();
                         tracing::info!("Perception: microphone is now {}", source.as_deref().unwrap_or("the system default"));
@@ -230,7 +259,13 @@ mod tests {
     #[tokio::test]
     async fn stream_is_silent_until_gate_opens() {
         let (gtx, grx) = watch::channel(Closed);
-        let audio = GatedAudio::new(Arc::new(Scripted), grx, watch::channel(None).1, 0);
+        let audio = GatedAudio::new(
+            Arc::new(Scripted),
+            grx,
+            watch::channel(None).1,
+            watch::channel(SleepState::default()).1,
+            0,
+        );
         let mut s = audio.capture_16k();
         assert_eq!(s.next().await.unwrap().unwrap(), vec![0; 320]);
         gtx.send_replace(Open);
@@ -245,7 +280,13 @@ mod tests {
     async fn changing_the_mic_switches_capture_and_drops_old_audio() {
         let (_gate, grx) = watch::channel(Open);
         let (mic, mrx) = watch::channel(None);
-        let audio = GatedAudio::new(Arc::new(Scripted), grx, mrx, 0);
+        let audio = GatedAudio::new(
+            Arc::new(Scripted),
+            grx,
+            mrx,
+            watch::channel(SleepState::default()).1,
+            0,
+        );
         let mut s = audio.capture_16k();
         assert_eq!(s.next().await.unwrap().unwrap()[0], 7);
         mic.send_replace(Some("yeti".into()));
@@ -255,6 +296,25 @@ mod tests {
         }
         assert_eq!(got, vec![4; 320]); // "yeti".len()
         assert_eq!(s.next().await.unwrap().unwrap(), vec![4; 320]);
+    }
+
+    #[tokio::test]
+    async fn asleep_the_microphone_is_closed_even_if_the_gate_is_open() {
+        let (_gate, grx) = watch::channel(Open);
+        let (sleep, srx) = watch::channel(SleepState::default());
+        let audio = GatedAudio::new(Arc::new(Scripted), grx, watch::channel(None).1, srx, 0);
+        let mut s = audio.capture_16k();
+        assert_eq!(s.next().await.unwrap().unwrap()[0], 7);
+        sleep.send_replace(SleepState {
+            asleep: true,
+            locked: false,
+        });
+        while s.next().await.unwrap().unwrap()[0] == 7 {}
+        for _ in 0..10 {
+            assert_eq!(s.next().await.unwrap().unwrap(), vec![0; 320]);
+        }
+        sleep.send_replace(SleepState::default());
+        while s.next().await.unwrap().unwrap()[0] != 7 {}
     }
 
     struct Scripted;

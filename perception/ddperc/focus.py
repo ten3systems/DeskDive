@@ -183,11 +183,15 @@ class ClickTrigger:
         return 1200 <= float((p * f).sum() / max(p.sum(), 1e-9)) <= 6500
 
 
-def input_idle() -> Optional[Callable[[], int]]:
-    """Milliseconds since the last key or mouse event; None where that can't be read (Wayland)."""
+def x11_session() -> bool:
     import os
 
-    if not os.environ.get("DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
+    return bool(os.environ.get("DISPLAY")) and os.environ.get("XDG_SESSION_TYPE") != "wayland" and not os.environ.get("WAYLAND_DISPLAY")
+
+
+def input_idle() -> Optional[Callable[[], int]]:
+    """Milliseconds since the last key or mouse event; None where that can't be read (Wayland)."""
+    if not x11_session():
         return None
     try:
         from Xlib import display

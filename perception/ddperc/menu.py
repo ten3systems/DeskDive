@@ -17,6 +17,7 @@ question page (`ask`) is meant for questions from elsewhere later on.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ DEFAULT_ITEMS = [
     {"id": "mute", "label": "Mute"},
     {"id": "pause_resume", "label": "Pause"},
     {"id": "stop", "label": "Stop"},
+    {"id": "sleep", "label": "Sleep"},
 ]
 
 
@@ -161,12 +163,12 @@ def layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], items: Option
         x, y = cx + r * math.cos(a) - w / 2, cy + r * math.sin(a) - h / 2
         return Rect(int(min(max(x, 0), sw - w)), int(min(max(y, 0), sh - h)), w, h)
 
-    r = float(cfg.radius)
     petals: list[Rect] = []
     labels: list[Rect] = []
-    for _ in range(60):
+    for spread, step in itertools.product((cfg.spread_deg, 200.0, 260.0, 300.0), range(60)):  # wider only where the usual fan never fits
+        r = float(cfg.radius + 20 * step)
         lo, hi = _on_screen_arc(cx, cy, r, half, screen, toward)
-        span = min(hi - lo, math.radians(cfg.spread_deg))
+        span = min(hi - lo, math.radians(spread))
         mid = min(max(toward, lo + span / 2), hi - span / 2)
         delta = span / (n - 1) if n > 1 else 0.0
         angles = [mid - span / 2 + delta * i for i in range(n)] if n > 1 else [mid]
@@ -181,7 +183,6 @@ def layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], items: Option
             labels.append(label)
         if ok:
             break
-        r += 20
     return list(zip(items, petals, labels))
 
 
@@ -266,7 +267,7 @@ class RadialMenu:
         self.anchor = anchor
 
     def answer(self, yes: bool, by: str) -> list[MenuEvent]:
-        """Answer the open question; `by` is nod, shake, gaze, swipe_left or timeout."""
+        """Answer the open question; `by` is nod, shake, gaze, swipe_left, sleep or timeout."""
         if not self.asking or self._question is None:
             return []
         (qid, _, then), self._question = self._question, None
@@ -326,9 +327,9 @@ class RadialMenu:
                 s.open_ms, s.pick_ms = self._kept
         return self.ask("timing", f"Keep opening at {s.open_ms / 1000:.1f} s and picking at {s.pick_ms / 1000:.1f} s?", then, t_ms, picked)
 
-    def cancel(self, t_ms: int) -> list[MenuEvent]:
-        """A swipe left: close, as looking away does. On a question it's a no."""
-        return self._leave("swipe_left", t_ms) if self.is_open else []
+    def cancel(self, t_ms: int, by: str = "swipe_left") -> list[MenuEvent]:
+        """Close, as looking away does. On a question it's a no."""
+        return self._leave(by, t_ms) if self.is_open else []
 
     def _leave(self, reason: str, t_ms: int) -> list[MenuEvent]:
         if self.page == "question":

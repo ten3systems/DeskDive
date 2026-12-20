@@ -240,10 +240,85 @@ fn is_window_id(id: &str) -> bool {
         .is_some_and(|hex| u32::from_str_radix(hex, 16).is_ok())
 }
 
+/// Pause while the screen is locked, so no input reaches the lock screen, and
+/// resume at unlock if the pause was ours. ddperc says when; before resuming,
+/// DeskDive asks the desktop itself, so the sidecar can't undo a pause.
+pub fn spawn_lock_pause(perception: &PerceptionHandle, control: ControlHandle) {
+    let mut sleep = perception.sleep_state();
+    tokio::spawn(async move {
+        let mut ours = false;
+        let mut was = false;
+        loop {
+            let locked = sleep.borrow_and_update().locked;
+            if locked != was {
+                was = locked;
+                let result = match control.status().await.map(|s| s.state) {
+                    Ok(SessionState::Terminated) => Ok(()),
+                    Ok(SessionState::Paused) if !locked && ours => {
+                        ours = false;
+                        if screen_unlocked().await {
+                            tracing::info!("Perception: screen unlocked, resuming");
+                            control.resume().await
+                        } else {
+                            tracing::warn!(
+                                "Perception: can't confirm that the screen is unlocked; DeskDive stays paused."
+                            );
+                            Ok(())
+                        }
+                    }
+                    Ok(SessionState::Paused) => Ok(()),
+                    Ok(_) if locked => {
+                        ours = true;
+                        tracing::info!("Perception: screen locked, pausing");
+                        control.pause().await
+                    }
+                    Ok(_) => {
+                        ours = false;
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = result {
+                    tracing::warn!("Perception lock handling failed: {e}");
+                }
+            }
+            if sleep.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Ask the desktop's lock service (the same two ddperc follows).
+async fn screen_unlocked() -> bool {
+    for (name, path) in [
+        ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+        (
+            "org.freedesktop.ScreenSaver",
+            "/org/freedesktop/ScreenSaver",
+        ),
+    ] {
+        let method = format!("{name}.GetActive");
+        let asked = tokio::process::Command::new("gdbus")
+            .args(["call", "--session", "--timeout", "2", "--dest", name])
+            .args(["--object-path", path, "--method", &method])
+            .kill_on_drop(true)
+            .output()
+            .await;
+        if let Ok(out) = asked
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout).contains("false");
+        }
+    }
+    false
+}
+
 /// Run until the perception client stops.
 pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) {
     tokio::spawn(async move {
         let connected = perception.connected();
+        let sleep = perception.sleep_state();
         let mut events = perception.subscribe();
         loop {
             let ev = match events.recv().await {
@@ -254,6 +329,15 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
             // Fail closed for actions too: nothing queued before a disconnect
             // or stall acts afterwards.
             if !*connected.borrow() {
+                continue;
+            }
+            // Nor does anything sent before a sleep, except a Stop.
+            if sleep.borrow().asleep {
+                if is_stop(&ev)
+                    && let Err(e) = control.stop().await
+                {
+                    tracing::warn!("Perception stop failed: {e}");
+                }
                 continue;
             }
             if let PerceptionEvent::ReadingScroll {

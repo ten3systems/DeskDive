@@ -17,6 +17,7 @@ test = ["pytest>=8"]
 
 [project.scripts]
 ddperc = "ddperc.main:main"
+ddperc-sleep = "ddperc.sleep:main"
 ddperc-replay = "ddperc.replay:main"
 ddperc-overlay = "ddperc.overlay:main"
 ddperc-reactions = "ddperc.reactions_cli:main"

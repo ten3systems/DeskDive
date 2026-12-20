@@ -321,6 +321,7 @@ async fn launch(
     .await?;
     #[cfg(feature = "perception")]
     if let Some(perception) = deskdive::perception::shared() {
+        deskdive::perception::spawn_lock_pause(&perception, control.clone());
         deskdive::perception::spawn_menu_actions(perception, control.clone());
     }
     // Standalone sessions use the same panel dispatcher and guarded mode

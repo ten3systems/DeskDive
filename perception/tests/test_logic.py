@@ -361,7 +361,7 @@ def test_menu_petals_fan_into_screen_and_stay_on_it():
     from ddperc.menu import MenuConfig, layout
     anchor = Rect(4880, 1200, 240, 240)
     petals = layout(MenuConfig(), anchor, (5120, 1440))
-    assert len(petals) == 4
+    assert len(petals) == 5
     for _, r, _ in petals:
         assert 0 <= r.x and r.x + r.w <= 5120 and 0 <= r.y and r.y + r.h <= 1440
         assert r.x + r.w / 2 < anchor.x + anchor.w / 2 or r.y + r.h / 2 < anchor.y + anchor.h / 2

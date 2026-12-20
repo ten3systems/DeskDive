@@ -123,6 +123,12 @@ class EventBus:
                 self._clients.remove(c)
                 c.close()
 
+    def forget(self, *sticky: str) -> None:
+        """Stop replaying these to clients that connect later."""
+        with self._lock:
+            for name in sticky:
+                self._sticky.pop(name, None)
+
     def close(self) -> None:
         if self._srv:
             self._srv.close()

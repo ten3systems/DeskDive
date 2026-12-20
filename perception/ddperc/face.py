@@ -73,6 +73,7 @@ class FaceTracker:
         self.latest_bgr: Optional[np.ndarray] = None
         self.latest_landmarks = None
         self.fps = 0.0
+        self.slow = False  # asleep: two frames a second, faces only
         self._stop = threading.Event()
         self._t0 = time.monotonic()
 
@@ -103,6 +104,10 @@ class FaceTracker:
         last = time.monotonic()
         n = 0
         while not self._stop.is_set():
+            if self.slow and time.monotonic() - last < 0.5:
+                self._cap.grab()  # keeps the next frame fresh without decoding this one
+                time.sleep(0.02)
+                continue
             ok, bgr = self._cap.read()
             if not ok:
                 time.sleep(0.01)
@@ -112,7 +117,7 @@ class FaceTracker:
             img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             res = self._lm.detect_for_video(img, t_ms)
             n += 1
-            if self._gr and n % self._hand_every == 0:
+            if self._gr and not self.slow and n % self._hand_every == 0:
                 hr = self._gr.recognize_for_video(img, t_ms)
                 if hr.hand_landmarks:
                     g = hr.gestures[0][0] if hr.gestures and hr.gestures[0] else None

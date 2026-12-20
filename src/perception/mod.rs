@@ -15,7 +15,7 @@ mod client;
 mod events;
 mod gated_audio;
 
-pub use actions::spawn_menu_actions;
+pub use actions::{spawn_lock_pause, spawn_menu_actions};
 pub use client::{ExpressionContext, GazeContext, PerceptionClient, PerceptionHandle};
 pub use events::{GateState, PerceptionEvent};
 pub use gated_audio::GatedAudio;
@@ -80,6 +80,7 @@ pub fn gate_microphone(
         audio,
         handle.gate(),
         handle.mic(),
+        handle.sleep_state(),
         preroll_ms,
     ))
 }

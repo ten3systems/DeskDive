@@ -88,6 +88,7 @@ still written (`"truncated": true` on its event).
 | `fixation` / `gaze_window` (sticky) | `x`, `y`, `window` / `window`, `x`, `y`, `source` |
 | `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `page` (`main`, `settings`, `timing`, `mic`, `focus` or `question`; re-sent when the page changes), `title` (the question), `hint`, `petals` [{id,label,rect,label_rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
 | `menu_answer` | `id`, `yes`, `by` (`nod`, `shake`, `gaze`, `swipe_left` or `timeout`) |
+| `sleep` (sticky) | `asleep`, `by` (`away`, `menu`, `gesture`, `voice`, `hotkey`, `lock`, `look`, `unlock`), `locked` |
 | `focus_window` | `id`, `app`, `title`, `by` (`wink`, `click`, `blink` or `brows`) |
 | `reading` (sticky) / `reading_scroll` | `on`, `by` / `ticks`, `x`, `y`, `area` |
 | `mic` (sticky) | `source` (PulseAudio name, null = system default), `label` |
@@ -128,14 +129,14 @@ Questions are answered by a small nod (yes) or head shake (no), or by looking at
 No answer within 15 s counts as no. The nod and shake detector used here is looser than the
 one behind `gesture` events, so it only runs while a question is open, and not while you talk.
 Drag the dot with the mouse to put it anywhere; the menu fans out from there (checked on
-1440 px high screens; on 1080 px, petals can overlap when the dot is mid-screen). It doesn't
+1440 px high screens; on 1080 px the seven circles overlap). It doesn't
 open until you have looked away from the new place once.
 
 Settings, and where you put the dot, are saved to `~/.config/ddperc/settings.json` (`--settings` to change). Saved times
 win over `petal_dwell_ms`; `--dwell-ms` and `--mic` win over the saved values at start.
 
 Default items: Dictate (opens the mic once, no face check, closes
-when you stop talking), Mute, Pause (resume from the tray, the keyboard or by voice), Stop. Custom items via `--menu menu.json`:
+when you stop talking), Mute, Pause (resume from the tray, the keyboard or by voice), Stop, Sleep. Custom items via `--menu menu.json`:
 
 ```json
 {"items": [{"id": "dictate", "label": "Dictate"},
@@ -185,6 +186,30 @@ only, with `wmctrl`); nothing happens if it already has focus, the menu is open,
 
 The counts leave out the rule that the window must not have focus already, and for the wink
 that the tracker still sees an eye, so live numbers should be lower.
+
+## Sleep and wake
+
+Asleep, the mic is closed (in ddperc and in DeskDive, and nothing heard before the sleep
+is kept), the menu, gestures and focus triggers are off, and the camera is looked at twice
+a second only to see whether you're there. The dot shows a moon.
+
+It goes to sleep:
+
+- after 20 s with no face on the camera and no eyes on the tracker (`--away-s`, 0 = never);
+- from the Sleep item in the menu, an open palm held still for 1.5 s, or saying "go to sleep"
+  (DeskDive's own transcription; not with a speech-to-speech model);
+- when the screen locks (GNOME, or a desktop with `org.freedesktop.ScreenSaver`). Nothing wakes
+  it behind the lock. Unlocking wakes it if the lock or being away put it to sleep; a sleep
+  you asked for lasts. DeskDive pauses while the screen is locked, and resumes at unlock only
+  if it paused for the lock and the desktop itself says it's unlocked.
+
+It wakes from Super+Escape (on X11 ddperc takes the key itself; on Wayland bind a key to
+`ddperc-sleep`, which switches it either way), or when your face is there and you look at the
+dot for 1.5 s. It wakes fresh: gestures, fixations and the mic gate start over, and the mic
+stays closed until it sees you speak.
+
+Palm: on the recordings, holding 1.5 s fired 2 times in a 22-minute meeting video and once
+while raising a hand to swipe. Map `open_palm` to null with `--gestures` to turn it off.
 
 ## Which window you're looking at
 
@@ -241,7 +266,8 @@ need `--hands`, which runs MediaPipe's Gesture Recognizer on every second webcam
 | `swipe_left` / `swipe_right` | one sideways stroke of an open hand (8% / 10% of the frame or more) within 0.65 s, after the hand was still or out of view, and raised above the bottom fifth of the frame; the next 1.5 s are ignored | `workspace_prev` / `workspace_next` |
 | `flick_up` | hand goes up 18% of the frame or more and straight back down | `scroll_up` |
 | `flick_down` | not detected yet: it shows in the fingers, not in where the palm goes | `scroll_down` |
-| `thumb_up` / `thumb_down` / `open_palm` | held still for 600 ms | none |
+| `thumb_up` / `thumb_down` | held still for 600 ms | none |
+| `open_palm` | held still for 1.5 s | `sleep` |
 
 Directions are yours, not the image's; pass `--mirrored` if your camera flips the picture.
 Override the map with `--gestures map.json` (`{"nod": "pause_resume", "shake": null}`); intents

@@ -33,6 +33,21 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     Some(Update::Ready(action))
 }
 
+/// "Go to sleep", said on its own: close the microphone and stop watching.
+#[cfg(feature = "perception")]
+pub(super) fn is_sleep(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["go", "to", "sleep"] | ["please", "go", "to", "sleep"] | ["go", "to", "sleep", "please"]
+    )
+}
+
 pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> Option<Update> {
     if text.trim().chars().count() > 80 || !is_browser(active_window) {
         return None;
@@ -156,6 +171,22 @@ pub(super) fn is_browser(window: Option<&WindowInfo>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "perception")]
+    #[test]
+    fn go_to_sleep_only_on_its_own() {
+        for yes in ["Go to sleep.", "go to sleep", "Please, go to sleep!"] {
+            assert!(is_sleep(yes), "{yes}");
+        }
+        for no in [
+            "I go to sleep at ten",
+            "don't go to sleep",
+            "put the PC to sleep",
+            "sleep",
+        ] {
+            assert!(!is_sleep(no), "{no}");
+        }
+    }
 
     #[test]
     fn exact_clear_and_scroll_phrases_follow_the_desktop_scroll_sign() {

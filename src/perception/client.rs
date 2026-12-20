@@ -7,7 +7,7 @@ use std::{path::PathBuf, time::Duration};
 use tokio::time::Instant;
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     sync::{broadcast, watch},
 };
@@ -45,8 +45,18 @@ pub struct ExpressionContext {
     pub since: Instant,
 }
 
+/// Whether ddperc sleeps. Kept while disconnected: a sidecar that died behind a
+/// lock screen says nothing about the lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SleepState {
+    pub asleep: bool,
+    pub locked: bool,
+}
+
 #[derive(Clone)]
 pub struct PerceptionHandle {
+    path: PathBuf,
+    sleep: watch::Receiver<SleepState>,
     events: broadcast::Sender<PerceptionEvent>,
     gate: watch::Receiver<GateState>,
     gaze: watch::Receiver<Option<GazeContext>>,
@@ -75,6 +85,36 @@ impl PerceptionHandle {
     pub fn mic(&self) -> watch::Receiver<Option<String>> {
         self.mic.clone()
     }
+    pub fn sleep_state(&self) -> watch::Receiver<SleepState> {
+        self.sleep.clone()
+    }
+    /// Put ddperc to sleep ("go to sleep" was said); returns once it is.
+    pub async fn go_to_sleep(&self) -> Result<(), String> {
+        let ask = async {
+            let mut stream = UnixStream::connect(&self.path)
+                .await
+                .map_err(|e| e.to_string())?;
+            verify_peer(&self.path, &stream)?;
+            stream
+                .write_all(b"{\"type\":\"sleep\"}\n")
+                .await
+                .map_err(|e| e.to_string())?;
+            // Hold the connection until it took effect: ddperc reads a client
+            // only after greeting it.
+            let mut lines = BufReader::new(stream.take(MAX_LINE as u64 * 16)).lines();
+            while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+                if let Some(PerceptionEvent::Sleep { asleep: true, .. }) =
+                    PerceptionEvent::parse(&line)
+                {
+                    return Ok(());
+                }
+            }
+            Err("ddperc closed the connection".into())
+        };
+        tokio::time::timeout(Duration::from_secs(3), ask)
+            .await
+            .unwrap_or_else(|_| Err("ddperc did not answer".into()))
+    }
     pub fn connected(&self) -> watch::Receiver<bool> {
         self.connected.clone()
     }
@@ -94,8 +134,11 @@ impl PerceptionClient {
         let (gaze_tx, gaze) = watch::channel(None);
         let (expr_tx, expression) = watch::channel(None);
         let (mic_tx, mic) = watch::channel(None);
+        let (sleep_tx, sleep) = watch::channel(SleepState::default());
         let cancel = CancellationToken::new();
         let handle = PerceptionHandle {
+            path: path.clone(),
+            sleep,
             events: events.clone(),
             gate,
             gaze,
@@ -110,6 +153,7 @@ impl PerceptionClient {
             gaze: gaze_tx,
             expression: expr_tx,
             mic: mic_tx,
+            sleep: sleep_tx,
         };
         tokio::spawn(run(path, sinks, conn_tx, cancel));
         handle
@@ -122,6 +166,7 @@ struct Sinks {
     gaze: watch::Sender<Option<GazeContext>>,
     expression: watch::Sender<Option<ExpressionContext>>,
     mic: watch::Sender<Option<String>>,
+    sleep: watch::Sender<SleepState>,
 }
 
 impl Sinks {
@@ -316,8 +361,18 @@ async fn read_stream(
             gaze,
             expression,
             mic,
+            sleep,
         } = sinks;
         match &ev {
+            PerceptionEvent::Sleep { asleep, locked, .. } => {
+                if *asleep {
+                    sinks.clear();
+                }
+                sleep.send_replace(SleepState {
+                    asleep: *asleep,
+                    locked: *locked,
+                });
+            }
             PerceptionEvent::Gate { state, .. } => {
                 gate.send_replace(*state);
             }
@@ -415,6 +470,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn go_to_sleep_waits_until_ddperc_sleeps() {
+        let dir = private_dir();
+        let path = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let (r, mut w) = s.into_split();
+                    w.write_all(b"{\"t\":1,\"type\":\"sleep\",\"asleep\":false}\n")
+                        .await
+                        .unwrap();
+                    let mut lines = BufReader::new(r).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        if l.contains("\"sleep\"") {
+                            w.write_all(
+                                b"{\"t\":2,\"type\":\"sleep\",\"asleep\":true,\"by\":\"voice\"}\n",
+                            )
+                            .await
+                            .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let h = PerceptionClient::spawn(path.clone());
+        assert_eq!(h.go_to_sleep().await, Ok(()));
+        server.abort();
+        assert!(h.go_to_sleep().await.is_err(), "nobody there to answer");
+    }
+
+    #[tokio::test]
     async fn endless_line_is_dropped_not_buffered() {
         let dir = private_dir();
         let path = dir.path().join("big.sock");
@@ -435,6 +522,7 @@ mod tests {
             gaze: watch::channel(None).0,
             expression: watch::channel(None).0,
             mic: watch::channel(None).0,
+            sleep: watch::channel(SleepState::default()).0,
         };
         let live = read_stream(
             stream,

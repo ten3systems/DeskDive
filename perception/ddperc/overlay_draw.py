@@ -20,6 +20,7 @@ class OverlayState:
     sprite: Optional[tuple[int, int, int, int]] = None
     zone: Optional[tuple[int, int, int, int]] = None
     gate: str = "closed"
+    asleep: bool = False
     dwell: float = 0.0
     title: Optional[str] = None  # the question on a yes/no page
     petals: list[dict] = field(default_factory=list)  # {id,label,rect,label_rect,p}
@@ -57,6 +58,11 @@ class OverlayState:
             self.hints = bool(ev.get("hints", True))
         elif t == "gate":
             self.gate = ev.get("state", "closed")
+        elif t == "sleep":
+            if self.asleep == ev.get("asleep"):
+                return False
+            self.asleep, self.dwell = bool(ev.get("asleep")), 0.0
+            self.note = NOTES[t](ev) if self.hints else None
         elif t == "dwell_progress":
             self.dwell = float(ev.get("p", 0))
         elif t in ("dwell_cancel", "dwell_rearmed"):
@@ -154,6 +160,7 @@ def _short(s: str, n: int = 40) -> str:
 NOTES = {
     "gesture": lambda e: f"{e.get('gesture', '').replace('_', ' ').capitalize()}: {INTENTS[e['intent']]}" if e.get("intent") in INTENTS else None,
     "focus_window": lambda e: f"{TRIGGER_NAMES.get(e.get('by'), 'Focus')}: focus {_short(e.get('title') or e.get('app') or 'window')}",
+    "sleep": lambda e: ("Asleep. Look here to wake me" if e.get("by") != "away" else None) if e.get("asleep") else "Awake",
     "reading": lambda e: "Reading mode on. Look at the dot to stop it" if e.get("on") else "Reading mode off",
 }
 
@@ -186,13 +193,18 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.set_source_rgba(*rgb, 0.22)
             ctx.arc(cx, cy, r * 2.0, 0, 2 * math.pi)
             ctx.fill()
-        ctx.set_source_rgba(*rgb, 0.92)
+        ctx.set_source_rgba(*((0.1, 0.11, 0.16) if st.asleep else rgb), 0.92)
         ctx.arc(cx, cy, r, 0, 2 * math.pi)
         ctx.fill()
-        ctx.set_source_rgba(1, 1, 1, 0.8)
+        ctx.set_source_rgba(1, 1, 1, 0.35 if st.asleep else 0.8)
         ctx.set_line_width(2)
         ctx.arc(cx, cy, r, 0, 2 * math.pi)
         ctx.stroke()
+        if st.asleep:  # a crescent moon
+            ctx.set_source_rgba(0.75, 0.8, 1.0, 0.85)
+            ctx.arc(cx, cy, r * 0.55, -math.pi / 2, math.pi / 2)
+            ctx.curve_to(cx + r * 0.25, cy + r * 0.3, cx + r * 0.25, cy - r * 0.3, cx, cy - r * 0.55)
+            ctx.fill()
         if st.dwell > 0 and not st.petals:
             ctx.set_source_rgba(1, 1, 1, 0.9)
             ctx.set_line_width(4)
@@ -254,7 +266,7 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
     if st.petals and st.hint:
         _text_box(ctx, st.hint, hint_place(st), st.screen)
     elif st.sprite and not st.petals and (st.note or (st.hints and 0.15 < st.dwell < 1.0)):
-        _text_box(ctx, st.note or "Keep looking to open the menu", note_place(st), st.screen)
+        _text_box(ctx, st.note or ("Keep looking to wake me" if st.asleep else "Keep looking to open the menu"), note_place(st), st.screen)
 
     if st.glow and st.glow.x is not None and st.glow.alpha > 0.01:
         g, a = st.glow, st.glow.alpha

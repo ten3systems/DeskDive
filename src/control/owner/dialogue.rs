@@ -663,6 +663,28 @@ impl Owner {
         text: String,
         reply: Option<CommandReply>,
     ) {
+        // Before the state checks: going to sleep is always allowed.
+        #[cfg(feature = "perception")]
+        if origin == CommandOrigin::CommittedSpeech
+            && instant::is_sleep(&text)
+            && let Some(perception) = crate::perception::shared()
+        {
+            tokio::spawn(async move {
+                if let Err(e) = perception.go_to_sleep().await {
+                    tracing::warn!("Perception did not go to sleep: {e}");
+                }
+            });
+            match reply {
+                Some(CommandReply::Accepted(tx)) => {
+                    let _ = tx.send(Ok(()));
+                }
+                Some(CommandReply::Terminal(tx)) => {
+                    let _ = tx.send(Ok(CommandOutcome::Completed));
+                }
+                None => {}
+            }
+            return;
+        }
         let instant = if origin == CommandOrigin::CommittedSpeech
             && let Some(literal) = dictation(&text)
         {
@@ -1569,6 +1591,25 @@ impl Owner {
                 return;
             }
         };
+        // Works in any state, and needs no name in front.
+        #[cfg(feature = "perception")]
+        if let Some(Ok(SpeechEvent::Final(text))) = &event
+            && let Some(said) = [addressed(&self.config, text), Some(text.as_str())]
+                .into_iter()
+                .flatten()
+                .find(|t| instant::is_sleep(t))
+            && crate::perception::shared().is_some()
+        {
+            let said = said.to_owned();
+            self.partial(String::new());
+            if let Some(mic) = self.speech.as_mut() {
+                mic.started_in = None;
+                mic.check = None;
+            }
+            self.command(CommandOrigin::CommittedSpeech, said, None)
+                .await;
+            return;
+        }
         if matches!(self.status.state, Running | Reviewing)
             && let Some(Ok(speech)) = &event
         {

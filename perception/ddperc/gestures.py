@@ -37,7 +37,7 @@ DEFAULT_INTENTS: dict[str, Optional[str]] = {
     "shake": None,
     "thumb_up": None,
     "thumb_down": None,
-    "open_palm": None,
+    "open_palm": "sleep",
 }
 
 
@@ -259,6 +259,7 @@ class HandConfig:
     calm_dist: float = 0.08
     refractory_ms: int = 1500    # also covers the hand coming back
     hold_ms: int = 600
+    palm_ms: int = 1500  # an open palm puts everything to sleep, so it takes longer
     hold_score: float = 0.5
     mirrored: bool = False
 
@@ -333,7 +334,7 @@ class HandGestures:
         if name != self._hold_name:
             self._hold_name, self._hold_since, self._hold_fired = name, t_ms, False
             return None
-        if name and not self._hold_fired and t_ms - self._hold_since >= self.cfg.hold_ms:
+        if name and not self._hold_fired and t_ms - self._hold_since >= (self.cfg.palm_ms if name == "open_palm" else self.cfg.hold_ms):
             # moving hands aren't holds
             if max(abs(h.x - s.x) + abs(h.y - s.y) for h in self._hist if t_ms - h.t_ms <= 400) > 0.08:
                 return None

@@ -11,6 +11,7 @@ import json
 import os
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
 from .events import EventBus
@@ -19,6 +20,7 @@ from .gaze import DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rec
 from .intent import Gate, IntentConfig, MicGate
 from .menu import MenuConfig, RadialMenu, Settings
 from .reading import Line, Reader
+from .sleep import Hotkey, ScreenLock, Sleeper
 from .windows import CachedLocator, detect as detect_windows
 
 TICK_S = 1 / 60
@@ -26,6 +28,7 @@ TICK_S = 1 / 60
 # so a frozen (SIGSTOP, hung) ddperc can't leave it open.
 HEARTBEAT_MS = 250
 FACE_EMIT_MS = 100
+WAKE_MS = 1500  # look at the dot this long to wake it
 
 
 def parse_rect(s: str) -> Rect:
@@ -43,7 +46,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--gaze-correction", type=Path, help="JSON polynomial correction for tobiifree gaze (local, per rig/person)")
     ap.add_argument("--activation-px", type=int, default=240,
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
-    ap.add_argument("--menu", type=Path, help="radial menu items/layout JSON (default: dictate, mute, pause, stop)")
+    ap.add_argument("--menu", type=Path, help="radial menu items/layout JSON (default: dictate, mute, pause, stop, sleep)")
     ap.add_argument("--no-menu", action="store_true", help="companion dwell only emits `dwell`, no fly-out")
     ap.add_argument("--no-windows", action="store_true", help="don't look up the window under each fixation")
     ap.add_argument("--gaze-hz", type=int, default=30, help="rate of `gaze` events for the overlay's gaze dot (0 = off)")
@@ -63,6 +66,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--gestures", type=Path, help='JSON {"gesture": "intent" or null} overriding the default gesture->intent map')
     ap.add_argument("--no-expression", action="store_true", help="don't publish the live expression state")
     ap.add_argument("--feature-log", type=Path, help="append per-frame features (jsonl) for offline tuning")
+    ap.add_argument("--away-s", type=float, default=20, help="sleep after this long with no face and no eyes (0 = never)")
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--echo", action="store_true", help="also print events to stdout")
     a = ap.parse_args(argv)
@@ -107,7 +111,9 @@ def main(argv: list[str] | None = None) -> None:
     from .audio import Mic, open_source, sources
 
     mic = None
-    if not a.no_audio:
+
+    def start_mic() -> None:
+        nonlocal mic
         if a.mic is None and settings.mic in (known := dict(sources())):
             mic = open_source(settings.mic, a.preroll_ms)
             bus.emit("mic", sticky="mic", source=settings.mic, label=known[settings.mic])
@@ -117,6 +123,9 @@ def main(argv: list[str] | None = None) -> None:
             mic = Mic(a.mic, preroll_ms=a.preroll_ms)
             mic.start()
             bus.emit("mic", sticky="mic", source=None, label=a.mic)
+
+    if not a.no_audio:
+        start_mic()
 
     def use_mic(name: str) -> None:
         nonlocal mic
@@ -135,8 +144,14 @@ def main(argv: list[str] | None = None) -> None:
         settings.save()
         bus.emit("mic", sticky="mic", source=name, label=dict(sources()).get(name))
 
-    gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
-    smooth = Smoother(min_cutoff=0.8, beta=0.02)
+    def new_gate() -> MicGate:
+        return MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
+
+    def new_smoother() -> Smoother:
+        return Smoother(min_cutoff=0.8, beta=0.02)
+
+    gate = new_gate()
+    smooth = new_smoother()
     fix = FixationDetector()
     offset = LearnedOffset() if a.gaze == "tobiifree" else None
     activation = companion.grown_to(a.activation_px)
@@ -166,8 +181,13 @@ def main(argv: list[str] | None = None) -> None:
                  zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh], hints=settings.hints)
 
     def on_client(msg: dict) -> None:
-        """The overlay says the dot is being dragged (`done` false) or was dropped."""
+        """The overlay says the dot is being dragged (`done` false) or was dropped; DeskDive
+        heard "go to sleep"; or `ddperc-sleep` was run."""
         nonlocal companion, activation, dragging, last_progress
+        if msg.get("type") == "sleep":
+            go_to_sleep("voice")
+        elif msg.get("type") == "sleep_toggle":
+            toggle_sleep()
         if msg.get("type") != "companion_move":
             return
         try:
@@ -180,6 +200,7 @@ def main(argv: list[str] | None = None) -> None:
         companion = Rect(x, y, companion.w, companion.h).kept_inside(sw, sh)
         activation = companion.grown_to(a.activation_px)
         dwell.move_to(activation)
+        wake_dwell.move_to(activation)
         last_progress = 1.0  # as after firing: nothing to show until gaze has left the dot
         if menu:
             menu.move_to(activation)
@@ -212,6 +233,8 @@ def main(argv: list[str] | None = None) -> None:
                 on_gate(gate.dictate(now))
             if mev.type == "menu_select" and mev.fields["id"] == "reading" and reader:
                 reading(not reader.on, "menu")
+            if mev.type == "menu_select" and mev.fields["id"] == "sleep":
+                go_to_sleep("menu")
             if mev.type == "menu_answer" and mev.fields["id"] == "reading" and reader:
                 reader.offered(offered_in, mev.fields["yes"], mev.fields["by"], now)
                 if reader.on:
@@ -238,12 +261,110 @@ def main(argv: list[str] | None = None) -> None:
             offered_in = w.id
             on_menu([menu.ask("reading", "Scroll for you while you read?", lambda yes: None, now, timeout_ms=8000)])
 
+    def on_gesture(g) -> None:
+        intent = intents.get(g.gesture)
+        bus.emit("gesture", gesture=g.gesture, intent=intent, **g.detail)
+        if intent == "sleep":
+            go_to_sleep("gesture")
+
     def on_focus(by: str, since: int) -> None:
         """Ask for focus on the window you were looking at just before the wink (or other trigger) began."""
         at = next(((x, y) for t, x, y in reversed(looks) if t <= since - 80), None)
         w = locator.at(*at) if at and not menu.is_open else None
         if w and not w.focused:
             bus.emit("focus_window", id=w.id, app=w.app, title=w.title, by=by)
+
+    sleeper = Sleeper(int(time.monotonic() * 1000), away_ms=int(a.away_s * 1000) or 1 << 60)
+    lock = ScreenLock()
+    hotkey = Hotkey()
+    if not lock.service:
+        print("can't tell when the screen locks here: lock it and ddperc stays awake until you're away")
+    if not hotkey.works:
+        print("Super+Escape is not available here; bind a key to ddperc-sleep instead")
+    wake_dwell = DwellTarget("wake", activation, dwell_ms=WAKE_MS)
+    face_ms = 0  # when a face was last there
+
+    def say_sleep() -> None:
+        bus.emit("sleep", sticky="sleep", asleep=sleeper.asleep, by=sleeper.by, locked=sleeper.locked)
+
+    say_sleep()
+
+    def go_to_sleep(by: str) -> None:
+        nonlocal mic, last_progress
+        if not sleeper.sleep(by):
+            return
+        say_sleep()  # first, so nothing sent before it acts any more
+        if mic:
+            mic.discard_utterance()
+        if gate.state != Gate.CLOSED:
+            on_gate(gate.force(now, False))
+        if mic:
+            mic.stop()
+            mic = None
+        while menu and menu.is_open:  # the timing page asks first; that's a no
+            on_menu(menu.cancel(now, "sleep"))
+        if reader and reader.on:
+            reading(False, "sleep")
+        bus.forget("expression", "gaze_window")
+        face.slow = True
+        wake_dwell.move_to(activation)
+        last_progress = 1.0
+
+    def wake_up(by: str) -> None:
+        """Start afresh: whatever was half done before the sleep is gone, and the mic waits for you to speak."""
+        nonlocal gate, smooth, fix, hand_g, head_g, answer_g, face_t, click_t, looked_at, last_window_id, gaze_pt, last_progress
+        if not sleeper.wake(now):
+            return
+        gate, smooth, fix, answer_g = new_gate(), new_smoother(), FixationDetector(), AnswerGesture()
+        hand_g = hand_g and HandGestures(hand_g.cfg)
+        head_g = head_g and HeadGestures()
+        face_t = face_t and FaceTriggers()
+        click_t = click_t and ClickTrigger(idle)
+        looks.clear()
+        looked_at = last_window_id = gaze_pt = None
+        bus.received()
+        face.latest_hand = None
+        face.slow = False
+        if not a.no_audio:
+            try:
+                start_mic()
+            except Exception as e:  # PortAudio raises its own types
+                print(f"the microphone did not open: {e}")
+        dwell.move_to(activation)
+        last_progress = 1.0
+        bus.emit("sleep", sticky="sleep", asleep=False, by=by, locked=False)
+
+    def toggle_sleep() -> None:
+        if sleeper.asleep:
+            wake_up("hotkey")
+        else:
+            go_to_sleep("hotkey")
+
+    def while_asleep() -> None:
+        """Watch only for someone looking at the dot."""
+        nonlocal face_ms, last_progress
+        f = face.latest
+        if f and f.present:
+            face_ms = f.t_ms
+        s = source.sample(now) if source else None
+        if f:
+            head.update(f.t_ms, f.yaw, f.pitch)
+        if not s:
+            return
+        s = smooth(s)
+        if offset:
+            s = offset(s)
+        if now - face_ms > 1500 or now - dragging < 2000 or sleeper.locked:
+            s = replace(s, valid=False)
+        progress, fired = wake_dwell.push(s)
+        if fired:
+            wake_up("look")
+        elif progress > 0 and abs(progress - last_progress) >= 0.1:
+            bus.emit("dwell_progress", target=wake_dwell.name, p=round(progress, 2))
+            last_progress = progress
+        elif progress == 0 and last_progress > 0:
+            bus.emit("dwell_cancel", target=wake_dwell.name)
+            last_progress = progress
 
     def on_gate(ev) -> None:
         if ev is None:
@@ -270,7 +391,29 @@ def main(argv: list[str] | None = None) -> None:
                 bus.emit("heartbeat", gate=gate.state.value)
             for msg in bus.received():
                 on_client(msg)
+            if lock.locked != sleeper.locked:
+                sleeper.locked = lock.locked
+                if sleeper.locked:
+                    if sleeper.asleep:
+                        sleeper.sleep("lock")
+                        say_sleep()
+                    else:
+                        go_to_sleep("lock")
+                elif sleeper.by == "lock":
+                    wake_up("unlock")
+                else:
+                    say_sleep()
+            if hotkey.pressed():
+                toggle_sleep()
+            if sleeper.away(now):
+                go_to_sleep("away")
+            if sleeper.asleep:
+                while_asleep()
+                time.sleep(TICK_S)
+                continue
             f = face.latest
+            if f and f.present and now - f.t_ms < 1000:
+                sleeper.seen_ms = face_ms = now
             if f and f.t_ms != last_face_t:
                 last_face_t = f.t_ms
                 head.update(f.t_ms, f.yaw, f.pitch)
@@ -289,7 +432,7 @@ def main(argv: list[str] | None = None) -> None:
                 if head_g:
                     gev = head_g.push(f.t_ms, f.yaw, f.pitch, f.present, suppressed=gate.talking_recently(f.t_ms))
                     if gev:
-                        bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
+                        on_gesture(gev)
                 if expr:
                     xev = expr.push(f, talking=gate.talking_recently(f.t_ms))
                     if xev:
@@ -315,7 +458,9 @@ def main(argv: list[str] | None = None) -> None:
                     turned = menu.cancel(now)
                 on_menu(turned)
                 if gev and not turned and not (menu and menu.is_open):  # with the menu open a hand only works the menu
-                    bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
+                    on_gesture(gev)
+            if sleeper.asleep:
+                continue
             if mic:
                 for t, speech in mic.poll():
                     if flog:
@@ -335,6 +480,8 @@ def main(argv: list[str] | None = None) -> None:
                     if offset:
                         s = offset(s)
                     gaze_pt = s
+                    if s.valid and a.gaze == "tobiifree":
+                        sleeper.seen_ms = now
                     started, ended = fix.push(s)
                     if ended:
                         bus.emit("fixation_end", x=round(ended.x), y=round(ended.y), ms=ended.duration_ms)
@@ -397,6 +544,7 @@ def main(argv: list[str] | None = None) -> None:
         pass
     finally:
         face.stop()
+        lock.stop()
         if mic:
             mic.stop()
             if gate.releasing:  # don't drop an utterance that was still open at exit

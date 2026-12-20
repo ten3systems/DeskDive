@@ -144,6 +144,14 @@ pub enum PerceptionEvent {
         #[serde(default)]
         by: String,
     },
+    /// ddperc went to sleep or woke. While `locked`, the screen is locked and
+    /// nothing wakes it.
+    Sleep {
+        t: i64,
+        asleep: bool,
+        #[serde(default)]
+        locked: bool,
+    },
     /// A head or hand gesture. `intent` is what ddperc's map says it means
     /// (None = report only).
     Gesture {
