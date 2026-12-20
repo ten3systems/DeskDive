@@ -64,7 +64,7 @@ Speech only counts as yours while your mouth is moving: VAD speech must coincide
 mouth-blendshape motion within 350 ms to open, stay open, or resume from HOLD, and
 900 ms of a still mouth closes it outright. Other voices in the room (podcast, speakerphone)
 can't hold it open. A false arm releases nothing unless you then speak. When speech starts, the audio is
-held (state `verify`) until jawOpen reaches 0.06 within 700 ms; otherwise it is discarded
+held (state `verify`) until jawOpen reaches 0.08 within 700 ms; otherwise it is discarded
 unreleased (`utterance_discarded` event). Both false opens seen on TURBO were head turns with
 jawOpen around 0.02; real phrases reached 0.10 to 0.40. Flags: `--verify-jaw`, `--verify-ms`
 (0 disables). Forced open
