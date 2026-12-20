@@ -17,7 +17,9 @@
 // as explicit corners via setDisplayAreaCorners). It is set on EVERY start, because the
 // tracker otherwise keeps a tiny default area and finds no eyes. The readback
 // right after setting is stale until a reconnect, so we don't verify it here.
+import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
+import { closeSync, constants, lstatSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,8 +61,28 @@ const dir = (process.env.TOBIIFREE_DIR ?? '~/Projects/prototypes/tobiifree').rep
 
 const { Tobii } = await import(pathToFileURL(path.join(dir, 'sdk/src/index.ts')).href);
 
+// Shared secret with ddperc (read or created 0600 in the runtime dir, whichever
+// side starts first): ddperc drops datagrams without it, so other local
+// processes can't steer the menu by faking gaze.
+function gazeToken(): string {
+  const base = process.env.XDG_RUNTIME_DIR || `/tmp/ddperc-${process.getuid!()}`;
+  const file = path.join(base, 'ddperc-gaze.token');
+  try {
+    const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    const token = randomBytes(16).toString('hex');
+    writeSync(fd, token + '\n');
+    closeSync(fd);
+    return token;
+  } catch (e: any) {
+    if (e?.code !== 'EEXIST') throw e;
+    const st = lstatSync(file);
+    if (st.uid !== process.getuid!() || (st.mode & 0o077) !== 0) throw new Error(`${file} must be yours and 0600`);
+    return readFileSync(file, 'utf8').trim();
+  }
+}
+const k = gazeToken();
 const sock = dgram.createSocket('udp4');
-const send = (m: object) => sock.send(JSON.stringify(m), port, '127.0.0.1');
+const send = (m: object) => sock.send(JSON.stringify({ ...m, k }), port, '127.0.0.1');
 
 const tracker = await Tobii.fromUsb({ requestTimeoutMs: 5000 });
 if (corners) await tracker.setDisplayAreaCorners(corners);

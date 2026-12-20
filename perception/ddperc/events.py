@@ -17,10 +17,21 @@ import time
 from pathlib import Path
 
 
+def runtime_dir() -> Path:
+    """$XDG_RUNTIME_DIR, or /tmp/ddperc-<uid>. Either must be a real directory
+    owned by us that nobody else can write: whoever controls it controls the
+    socket DeskDive trusts with the mic gate and menu picks."""
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/ddperc-{os.getuid()}")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(base)
+    import stat
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise SystemExit(f"{base} must be a directory owned by you and not group/other-writable")
+    return base
+
+
 def default_socket_path() -> Path:
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/ddperc-{os.getuid()}"
-    Path(base).mkdir(mode=0o700, parents=True, exist_ok=True)
-    return Path(base) / "deskdive-perception.sock"
+    return runtime_dir() / "deskdive-perception.sock"
 
 
 def now_ms() -> int:
@@ -40,8 +51,7 @@ class EventBus:
         self._sticky: dict[str, bytes] = {}
 
     def start(self) -> None:
-        if self.path.exists():
-            self.path.unlink()
+        self.path.unlink(missing_ok=True)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old = os.umask(0o177)
         try:
@@ -116,5 +126,4 @@ class EventBus:
     def close(self) -> None:
         if self._srv:
             self._srv.close()
-        if self.path.exists():
-            self.path.unlink()
+        self.path.unlink(missing_ok=True)

@@ -39,7 +39,8 @@ fn current_uid() -> u32 {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata("/proc/self")
             .map(|m| m.uid())
-            .unwrap_or(0)
+            // Unknown uid: match nobody rather than root.
+            .unwrap_or(u32::MAX)
     }
     #[cfg(not(unix))]
     {
@@ -99,8 +100,17 @@ pub fn shared() -> Option<PerceptionHandle> {
 /// without a new fixation, or tracking was lost).
 const GAZE_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// `DESKDIVE_PERCEPTION_PROMPT=0` keeps window titles, gaze and expression
+/// away from every model: DeskDive's own prompt and MCP observation results.
+pub fn context_to_model() -> bool {
+    !std::env::var("DESKDIVE_PERCEPTION_PROMPT").is_ok_and(|v| v == "0")
+}
+
 /// JSON for observation results: the window under the user's latest fixation.
 pub fn gaze_context_json() -> Option<serde_json::Value> {
+    if !context_to_model() {
+        return None;
+    }
     let g = shared()?.gaze()?;
     let age = g.at.elapsed();
     if age > GAZE_FRESH {
@@ -116,6 +126,9 @@ pub fn gaze_context_json() -> Option<serde_json::Value> {
 
 /// JSON for observation results: the user's current expression state.
 pub fn expression_context_json() -> Option<serde_json::Value> {
+    if !context_to_model() {
+        return None;
+    }
     let e = shared()?.expression()?;
     Some(serde_json::json!({
         "state": e.state,
@@ -140,7 +153,15 @@ pub fn context_note(
     if let Some(g) = gaze.filter(|g| g.at.elapsed() <= GAZE_FRESH)
         && let Some(w) = g.window.as_ref()
     {
-        let app = w.get("app").and_then(|v| v.as_str()).unwrap_or("");
+        let app: String = w
+            .get("app")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(40)
+            .collect();
+        let app = serde_json::to_string(&app).unwrap_or_default();
         let title: String = w
             .get("title")
             .and_then(|v| v.as_str())
@@ -152,9 +173,15 @@ pub fn context_note(
         parts.push(format!("looking at {app} window {quoted}"));
     }
     if let Some(e) = expression.filter(|e| e.state != "neutral" && e.state != "no face") {
-        let mut s = format!("expression: {}", e.state);
+        let plain =
+            |t: &str| -> String { t.chars().filter(|c| !c.is_control()).take(24).collect() };
+        let mut s = format!("expression: {}", plain(&e.state));
         if let Some(r) = &e.reading {
-            s.push_str(&format!(" (maybe {r}, {:.0}%)", e.confidence * 100.0));
+            s.push_str(&format!(
+                " (maybe {}, {:.0}%)",
+                plain(r),
+                e.confidence * 100.0
+            ));
         }
         parts.push(s);
     }
@@ -173,8 +200,7 @@ pub fn annotate_prompt(input: crate::models::BrainInput) -> crate::models::Brain
     let BrainInput::Text(text) = input else {
         return input;
     };
-    let off = std::env::var("DESKDIVE_PERCEPTION_PROMPT").is_ok_and(|v| v == "0");
-    let Some(h) = shared().filter(|_| !off) else {
+    let Some(h) = shared().filter(|_| context_to_model()) else {
         return BrainInput::Text(text);
     };
     match context_note(h.gaze().as_ref(), h.expression().as_ref()) {
@@ -211,7 +237,10 @@ mod note_tests {
     #[tokio::test]
     async fn note_combines_gaze_and_expression() {
         let n = context_note(Some(&gaze("vim main.rs")), Some(&expr("brows down"))).unwrap();
-        assert!(n.contains("looking at kitty window \"vim main.rs\""), "{n}");
+        assert!(
+            n.contains("looking at \"kitty\" window \"vim main.rs\""),
+            "{n}"
+        );
         assert!(
             n.contains("expression: brows down (maybe concentrating, 55%)"),
             "{n}"

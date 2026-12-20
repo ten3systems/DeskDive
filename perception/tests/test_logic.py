@@ -146,19 +146,38 @@ def test_replay_reads_face_and_vad_lines(tmp_path):
     assert events == [] and released == 0 and total > 2900
 
 
-def test_udp_gaze_sources():
+def _runtime(monkeypatch, tmp_path):
+    import os
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    from ddperc.gaze import gaze_token
+    token = gaze_token()
+    assert gaze_token() == token  # read back, not regenerated
+    assert (os.stat(tmp_path / "ddperc-gaze.token").st_mode & 0o777) == 0o600
+    return token
+
+
+def test_udp_gaze_sources(monkeypatch, tmp_path):
     import json, socket, time
     from ddperc.gaze import TobiifreeGaze
 
+    k = _runtime(monkeypatch, tmp_path)
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     now = lambda: int(time.monotonic() * 1000)
+    send = lambda m: (tx.sendto(json.dumps(m).encode(), ("127.0.0.1", 47990)), time.sleep(0.05))
 
     tf = TobiifreeGaze(1000, 500, 47990)
-    tx.sendto(json.dumps({"x": 0.5, "y": 0.2, "valid": True}).encode(), ("127.0.0.1", 47990)); time.sleep(0.05)
+    send({"x": 0.5, "y": 0.2, "valid": True})  # no token: another local process
+    assert tf.sample(now()) is None
+    send({"x": 0.5, "y": 0.2, "valid": True, "k": "nope"})
+    assert tf.sample(now()) is None
+    tx.sendto(b'{"x": NaN, "y": 0.2, "k": "%s"}' % k.encode(), ("127.0.0.1", 47990)); time.sleep(0.05)
+    assert tf.sample(now()) is None
+    send({"x": 0.5, "y": 0.2, "valid": True, "k": k})
     s = tf.sample(now()); assert s.valid and round(s.x) == 500 and round(s.y) == 100
-    tx.sendto(json.dumps({"x": -1, "y": -1, "valid": False}).encode(), ("127.0.0.1", 47990)); time.sleep(0.05)
+    send({"x": -1, "y": -1, "valid": False, "k": k})
     assert not tf.sample(now()).valid
-    tx.sendto(json.dumps({"x": 0.0, "y": 0.0, "valid": True}).encode(), ("127.0.0.1", 47990)); time.sleep(0.05)
+    send({"x": 0.0, "y": 0.0, "valid": True, "k": k})
     assert tf.sample(now()).valid  # a real corner look is allowed
 
 
@@ -179,13 +198,14 @@ def test_poly_correction_identity_and_turbo_fit():
     assert (z.w, z.h) == (240, 240) and z.x + z.w // 2 == 148 and z.y + z.h // 2 == 148
 
 
-def test_udp_gaze_applies_correction():
+def test_udp_gaze_applies_correction(monkeypatch, tmp_path):
     import json, socket, time
     from ddperc.gaze import PolyCorrection, TobiifreeGaze
 
+    k = _runtime(monkeypatch, tmp_path)
     shift = PolyCorrection(1000, 500, [100, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0])  # +100 mm in x = +0.1
     g = TobiifreeGaze(1001, 501, 47992, shift)
-    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(json.dumps({"x": 0.5, "y": 0.5, "valid": True}).encode(), ("127.0.0.1", 47992))
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(json.dumps({"x": 0.5, "y": 0.5, "valid": True, "k": k}).encode(), ("127.0.0.1", 47992))
     time.sleep(0.05)
     s = g.sample(int(time.monotonic() * 1000))
     assert round(s.x) == 600 and round(s.y) == 250
@@ -682,3 +702,15 @@ def test_offset_is_learned_from_picks_and_stays_local():
         o.learn(dot)
     assert abs(o(GazeSample(9200, 5048, 1328)).x - 5048) <= 150
     assert not o(GazeSample(9300, 0, 0, valid=False)).valid
+
+
+def test_runtime_dir_refuses_shared_dirs(monkeypatch, tmp_path):
+    import pytest
+    from ddperc.events import runtime_dir
+
+    tmp_path.chmod(0o777)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    with pytest.raises(SystemExit):
+        runtime_dir()
+    tmp_path.chmod(0o700)
+    assert runtime_dir() == tmp_path

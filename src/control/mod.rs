@@ -76,6 +76,10 @@ pub enum CommandOrigin {
     Model,
     Mcp,
     Acp,
+    /// A radial-menu pick from the perception sidecar. It may start a turn,
+    /// but never carries the local-command privileges (remember, memory
+    /// writes, safety reset) that typed or committed-speech text does.
+    Perception,
 }
 
 impl CommandOrigin {
@@ -669,8 +673,17 @@ impl ControlHandle {
 
     /// Compatibility entry point: acknowledge a prompt once its stream opens.
     pub async fn command(&self, text: String) -> Result<(), ControlError> {
+        self.command_as(CommandOrigin::LocalText, text).await
+    }
+
+    /// Like `command`, stamped with `origin`; returns once accepted.
+    pub async fn command_as(
+        &self,
+        origin: CommandOrigin,
+        text: String,
+    ) -> Result<(), ControlError> {
         ask(&self.controls, |tx| {
-            Control::Command(CommandOrigin::LocalText, text, CommandReply::Accepted(tx))
+            Control::Command(origin, text, CommandReply::Accepted(tx))
         })
         .await
     }

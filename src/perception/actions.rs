@@ -19,13 +19,20 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::{PerceptionEvent, PerceptionHandle};
 use crate::control::{
-    Action, ControlError, ControlHandle, Envelope, ResultMsg, SessionState, Update,
+    Action, CommandOrigin, ControlError, ControlHandle, Envelope, ResultMsg, SessionState, Update,
 };
 use crate::desktop::{CaptureRequest, NormPoint, Observation};
 use crate::models::Target;
 
 /// Wheel ticks per flick (positive scrolls up, as in DeskDive's scroll action).
 const SCROLL_TICKS: i32 = 5;
+/// Most wheel ticks one perception event may ask for; the sidecar is not
+/// trusted to bound this (a huge value would wedge the control job).
+pub(super) const MAX_SCROLL_TICKS: i32 = 20;
+
+pub(super) fn clamp_ticks(ticks: i32) -> i32 {
+    ticks.clamp(-MAX_SCROLL_TICKS, MAX_SCROLL_TICKS)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MenuAction {
@@ -117,6 +124,10 @@ async fn scroll_at(
     delta: i32,
     at: impl FnOnce(&Observation) -> Option<NormPoint>,
 ) -> Result<(), String> {
+    let delta = clamp_ticks(delta);
+    if delta == 0 {
+        return Ok(());
+    }
     let (obs, envelope) = fresh(control).await?;
     let target = at(&obs).unwrap_or(NormPoint { x: 0.5, y: 0.5 });
     let scroll = Action::Scroll {
@@ -198,6 +209,7 @@ pub(super) fn reading_target(
 /// Run until the perception client stops.
 pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) {
     tokio::spawn(async move {
+        let connected = perception.connected();
         let mut events = perception.subscribe();
         loop {
             let ev = match events.recv().await {
@@ -205,6 +217,11 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
+            // Fail closed for actions too: nothing queued before a disconnect
+            // or stall acts afterwards.
+            if !*connected.borrow() {
+                continue;
+            }
             if let PerceptionEvent::ReadingScroll {
                 ticks, x, y, area, ..
             } = ev
@@ -217,6 +234,7 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 if let Err(e) = scrolled {
                     tracing::warn!("Reading scroll failed: {e}");
                 }
+                events = events.resubscribe();
                 continue;
             }
             if let PerceptionEvent::FocusWindow { id, by, .. } = ev {
@@ -240,7 +258,13 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 } => (format!("{gesture}:{intent}"), action_for(&intent, None)),
                 _ => continue,
             };
-            tracing::info!("Perception: {id} -> {action:?}");
+            tracing::info!(
+                "Perception: {id} -> {}",
+                match &action {
+                    MenuAction::Command(t) => format!("Command({} chars)", t.chars().count()),
+                    a => format!("{a:?}"),
+                }
+            );
             let result = match action {
                 // Read the real state each time: the tray or panel may have
                 // changed it since the last petal pick.
@@ -266,12 +290,17 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     }
                     Ok(())
                 }
-                MenuAction::Command(text) => control.command(text).await,
+                MenuAction::Command(text) => {
+                    control.command_as(CommandOrigin::Perception, text).await
+                }
                 MenuAction::None => Ok(()),
             };
             if let Err(e) = result {
                 tracing::warn!("Perception menu action {id} failed: {e}");
             }
+            // Whatever arrived while that action ran is stale (a late stop, a
+            // burst of scrolls); act only on what comes after it.
+            events = events.resubscribe();
         }
     });
 }
@@ -279,6 +308,13 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_scroll_is_clamped() {
+        assert_eq!(clamp_ticks(i32::MAX), MAX_SCROLL_TICKS);
+        assert_eq!(clamp_ticks(i32::MIN), -MAX_SCROLL_TICKS);
+        assert_eq!(clamp_ticks(-3), -3);
+    }
 
     #[test]
     fn maps_builtins_and_commands() {
