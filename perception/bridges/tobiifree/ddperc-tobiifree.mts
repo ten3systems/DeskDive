@@ -12,6 +12,12 @@
 //     [--area 1084,305,-542,10,0[,tiltDeg]] [--calibration calibration.bin]
 //     [--port 47811] [--flip-y] [--stats]
 //
+// ddperc can ask it to recalibrate, over the same UDP link and with the same token:
+//   {"cmd": "cal_start" | "cal_point" (x, y) | "cal_finish" | "cal_abort"}, answered
+//   {"cal": cmd, "ok": bool, "err"?}. cal_finish saves the new calibration where
+//   --calibration points (default ~/.config/ddperc/calibration-tobii4c.bin), keeping the
+//   previous one as .bak; cal_abort puts back the calibration from before cal_start.
+//
 // --area is the display area in mm, tracker-relative: w,h,ox,oy,z where
 // (ox,oy) is the bottom-left corner, plus an optional tilt in degrees (sent
 // as explicit corners via setDisplayAreaCorners). It is set on EVERY start, because the
@@ -19,7 +25,7 @@
 // right after setting is stale until a reconnect, so we don't verify it here.
 import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
-import { closeSync, constants, lstatSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, lstatSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,6 +62,7 @@ function tiltedCorners(r: DisplayRect, deg: number): { tl: Vec3; tr: Vec3; bl: V
 const corners = tiltDeg ? tiltedCorners(area, tiltDeg) : undefined;
 const flipY = flag('flip-y');
 const calibrationPath = arg('calibration')?.replace(/^~/, os.homedir());
+const calibrationOut = calibrationPath ?? path.join(os.homedir(), '.config/ddperc/calibration-tobii4c.bin');
 const showStats = flag('stats');
 const dir = (process.env.TOBIIFREE_DIR ?? '~/Projects/prototypes/tobiifree').replace(/^~/, os.homedir());
 
@@ -116,6 +123,36 @@ const timer = showStats
       frames = bothValid = anyValid = 0;
     }, 2000)
   : undefined;
+
+// Calibration asked for by ddperc. Only datagrams with the token count, as for gaze.
+let before: Uint8Array | undefined;
+sock.on('message', async (data, from) => {
+  let c: any;
+  try { c = JSON.parse(String(data)); } catch { return; }
+  if (!c || c.k !== k || typeof c.cmd !== 'string' || from.address !== '127.0.0.1') return;
+  const answer = (m: object) => sock.send(JSON.stringify({ cal: c.cmd, k, ...m }), from.port, from.address);
+  try {
+    if (c.cmd === 'cal_start') {
+      before = await tracker.calRetrieve();
+      await tracker.startCalibration();
+    } else if (c.cmd === 'cal_point') {
+      const x = Number(c.x), y = Number(c.y);
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw new Error('point off the screen');
+      await tracker.addCalibrationPoint(x, y);
+    } else if (c.cmd === 'cal_finish') {
+      const blob = await tracker.finishCalibration();
+      if (existsSync(calibrationOut)) copyFileSync(calibrationOut, calibrationOut + '.bak');
+      writeFileSync(calibrationOut + '.new', blob, { mode: 0o600 });
+      renameSync(calibrationOut + '.new', calibrationOut);
+      console.error(`tobiifree: new calibration saved to ${calibrationOut} (${blob.byteLength} bytes)`);
+    } else if (c.cmd === 'cal_abort') {
+      if (before) await tracker.calApply(before);
+    } else return;
+    answer({ ok: true });
+  } catch (e) {
+    answer({ ok: false, err: String(e).slice(0, 200) });
+  }
+});
 
 let closing = false;
 async function shutdown() {

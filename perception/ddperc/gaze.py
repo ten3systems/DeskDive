@@ -199,27 +199,49 @@ class UdpGaze:
         self.w, self.h = screen_w, screen_h
         self.correction = correction
         self._latest: Optional[tuple[int, float, float, bool]] = None
-        key = (token if token is not None else gaze_token()).encode()
+        self._raw: deque[tuple[int, float, float, bool]] = deque(maxlen=400)  # uncorrected, for recalibrating
+        self.peer = None  # where the bridge sends from, to send it commands
+        self.replies: list[dict] = []  # its answers to them
+        self._key = key = (token if token is not None else gaze_token()).encode()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("127.0.0.1", port))
 
         def rx() -> None:
             while True:
                 try:
-                    data, _ = self._sock.recvfrom(512)
+                    data, peer = self._sock.recvfrom(512)
                     m = json.loads(data)
                     if not isinstance(m, dict) or not hmac.compare_digest(str(m.get("k", "")).encode(), key):
+                        continue
+                    self.peer = peer
+                    if "cal" in m:
+                        self.replies.append(m)
                         continue
                     valid = bool(m.get("valid", True))
                     x, y = float(m.get("x", -1)), float(m.get("y", -1))
                     if not (math.isfinite(x) and math.isfinite(y)):
                         continue
                     self._latest = (int(time.monotonic() * 1000), x, y, valid)
+                    self._raw.append(self._latest)
                 except (OSError, ValueError, TypeError):
                     if self._sock.fileno() < 0:
                         return
 
         threading.Thread(target=rx, name=f"ddperc-{name}", daemon=True).start()
+
+    def send(self, cmd: dict) -> None:
+        """A command for the bridge (calibration), with the shared token."""
+        import json
+
+        if self.peer:
+            self._sock.sendto(json.dumps({**cmd, "k": self._key.decode()}).encode(), self.peer)
+
+    def valid_share(self, t_ms: int, ms: int) -> float:
+        r = [v for t, _, _, v in list(self._raw) if t > t_ms - ms]
+        return sum(r) / len(r) if r else 0.0
+
+    def raw_between(self, t0: int, t1: int) -> list[tuple[float, float]]:
+        return [(x, y) for t, x, y, v in list(self._raw) if v and t0 <= t < t1]
 
     def sample(self, t_ms: int) -> Optional[GazeSample]:
         if not self._latest:

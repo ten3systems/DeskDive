@@ -21,6 +21,7 @@ class OverlayState:
     zone: Optional[tuple[int, int, int, int]] = None
     gate: str = "closed"
     asleep: bool = False
+    calib: Optional[dict] = None  # a recalibration on screen: phase, text, maybe a dot
     dwell: float = 0.0
     title: Optional[str] = None  # the question on a yes/no page
     petals: list[dict] = field(default_factory=list)  # {id,label,rect,label_rect,p}
@@ -34,6 +35,19 @@ class OverlayState:
     drag: Optional[tuple[float, float]] = None  # pointer offset inside the dot while it is being dragged
 
     GRAB = 56  # px square around the dot that takes the mouse; everything else is click-through
+
+    def click_rects(self) -> list[tuple[int, int, int, int]]:
+        """Where the mouse is taken: the whole screen while calibrating (a click stops it),
+        the circles while the menu is open, else only the dot."""
+        if self.calib and self.calib.get("phase") in ("cal", "check", "working"):
+            return [(0, 0, *self.screen)]
+        if self.petals:
+            return [tuple(p["rect"]) for p in self.petals]
+        r = self.grab_rect()
+        return [r] if r else []
+
+    def petal_at(self, x: float, y: float) -> Optional[str]:
+        return next((p["id"] for p in self.petals if p["rect"][0] <= x < p["rect"][0] + p["rect"][2] and p["rect"][1] <= y < p["rect"][1] + p["rect"][3]), None)
 
     def grab_rect(self) -> Optional[tuple[int, int, int, int]]:
         """Where the mouse can pick the dot up; None while the menu is open."""
@@ -58,6 +72,8 @@ class OverlayState:
             self.hints = bool(ev.get("hints", True))
         elif t == "gate":
             self.gate = ev.get("state", "closed")
+        elif t == "calibration":
+            self.calib = None if ev.get("phase") == "end" else ev
         elif t == "sleep":
             if self.asleep == ev.get("asleep"):
                 return False
@@ -276,6 +292,25 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.set_source(soft)
         ctx.arc(g.x, g.y, g.RADIUS, 0, 2 * math.pi)
         ctx.fill()
+
+    if st.calib:
+        c = st.calib
+        if c.get("phase") in ("cal", "check", "working"):
+            ctx.set_source_rgba(0.08, 0.08, 0.1, 0.9)
+            ctx.paint()
+        if "x" in c:
+            dx, dy = c["x"] * st.screen[0], c["y"] * st.screen[1]
+            ctx.set_source_rgb(*((1, 0.85, 0) if c.get("phase") == "cal" else (0.95, 0.15, 0.15)))
+            ctx.arc(dx, dy, 28, 0, 2 * math.pi)
+            ctx.fill()
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.arc(dx, dy, 6, 0, 2 * math.pi)
+            ctx.fill()
+        text = c.get("text", "")
+        if c.get("phase") in ("cal", "check") and "step" in c:
+            text += f"  ({c['step']} of {c['of']}; click to stop)"
+        ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        _text_box(ctx, text, (st.screen[0] * 0.75 + 400, st.screen[1] * 0.3, False), st.screen)
 
     if st.show_gaze and st.gaze:
         gx, gy, ok = st.gaze

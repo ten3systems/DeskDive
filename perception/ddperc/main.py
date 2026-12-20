@@ -15,8 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from .events import EventBus
+from .calibrate import Recalibration
 from .focus import TRIGGERS, ClickTrigger, FaceTriggers, input_idle
-from .gaze import DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rect, PolyCorrection, Smoother, TobiifreeGaze, X11Mouse, x11_available
+from .gaze import UdpGaze, DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rect, PolyCorrection, Smoother, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 from .menu import MenuConfig, RadialMenu, Settings
 from .reading import Line, Reader
@@ -93,7 +94,9 @@ def main(argv: list[str] | None = None) -> None:
     if a.gaze == "head":
         source = head
     elif a.gaze == "tobiifree":
-        corr = PolyCorrection.load(str(a.gaze_correction)) if a.gaze_correction else None
+        corr = PolyCorrection.load(str(a.gaze_correction)) if a.gaze_correction and a.gaze_correction.exists() else None
+        if a.gaze_correction and not corr:
+            print(f"no gaze correction at {a.gaze_correction} yet; Settings > Recalibrate makes one")
         source = TobiifreeGaze(sw, sh, a.gaze_port, corr)
     elif a.gaze == "mouse-x11":
         if not x11_available():
@@ -171,6 +174,8 @@ def main(argv: list[str] | None = None) -> None:
     face_t = FaceTriggers() if menu and locator else None
     idle = input_idle() if face_t and mic else None
     click_t = ClickTrigger(idle) if idle else None
+    if menu:
+        menu.can_recalibrate = a.gaze == "tobiifree"
     if face_t:
         menu.triggers = [f for f in TRIGGERS if f != "click" or click_t]
     looks: deque[tuple[int, float, float]] = deque(maxlen=50)  # recent fixations: start, x, y
@@ -184,10 +189,20 @@ def main(argv: list[str] | None = None) -> None:
         """The overlay says the dot is being dragged (`done` false) or was dropped; DeskDive
         heard "go to sleep"; or `ddperc-sleep` was run."""
         nonlocal companion, activation, dragging, last_progress
-        if msg.get("type") == "sleep":
+        kind = msg.get("type")
+        if kind == "sleep":
             go_to_sleep("voice")
-        elif msg.get("type") == "sleep_toggle":
+        elif kind == "sleep_toggle":
             toggle_sleep()
+        elif kind == "calibration_cancel" and recal:
+            bus.emit("calibration", sticky="calibration", **recal.cancel())
+        elif kind == "companion_click" and not recal:  # the mouse, for when the eyes can't
+            if sleeper.asleep:
+                wake_up("click")
+            elif menu and not menu.is_open:
+                on_menu([menu.open(now, mouse=True)])
+        elif kind == "menu_click" and menu and not recal and not sleeper.asleep:
+            on_menu(menu.click(str(msg.get("id", "")), now))
         if msg.get("type") != "companion_move":
             return
         try:
@@ -235,6 +250,8 @@ def main(argv: list[str] | None = None) -> None:
                 reading(not reader.on, "menu")
             if mev.type == "menu_select" and mev.fields["id"] == "sleep":
                 go_to_sleep("menu")
+            if mev.type == "menu_answer" and mev.fields["id"] == "recalibrate" and mev.fields["yes"]:
+                start_recal()
             if mev.type == "menu_answer" and mev.fields["id"] == "reading" and reader:
                 reader.offered(offered_in, mev.fields["yes"], mev.fields["by"], now)
                 if reader.on:
@@ -289,10 +306,52 @@ def main(argv: list[str] | None = None) -> None:
 
     say_sleep()
 
+    recal = None  # a recalibration in progress
+    recal_end = 0  # when to take its last message off the screen
+
+    def start_recal() -> None:
+        nonlocal recal
+        if recal or not isinstance(source, UdpGaze):
+            return
+        if gate.state != Gate.CLOSED:
+            on_gate(gate.force(now, False))
+        if reader and reader.on:
+            reading(False, "calibration")
+        recal = Recalibration(source, now)
+
+    def while_recalibrating() -> None:
+        """Show the dots; at the end, use and keep what it found."""
+        nonlocal recal, recal_end, offset, fix, last_progress
+        sleeper.seen_ms = now  # following the dots: someone is there
+        ev = recal.step(now)
+        if ev:
+            bus.emit("calibration", sticky="calibration", **ev)
+        if mic:
+            mic.poll()  # nobody is talking to it now
+        if not recal.finished:
+            return
+        if recal.changed:
+            source.correction = recal.correction
+            path = a.gaze_correction or Path.home() / ".config/ddperc/gaze-corr.json"
+            if recal.correction:
+                c = recal.correction
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"w_mm": c.w, "h_mm": c.h, "x": [round(v, 4) for v in c.cx], "y": [round(v, 4) for v in c.cy]}))
+            elif path.exists():
+                path.rename(path.with_suffix(".json.old"))  # it belonged to the calibration before
+            offset = LearnedOffset() if offset else None
+        fix = FixationDetector()
+        dwell.move_to(activation)
+        last_progress = 1.0
+        recal, recal_end = None, now + 4000
+
     def go_to_sleep(by: str) -> None:
-        nonlocal mic, last_progress
+        nonlocal mic, last_progress, recal
         if not sleeper.sleep(by):
             return
+        if recal:
+            bus.emit("calibration", sticky="calibration", **recal.cancel())
+            recal = None
         say_sleep()  # first, so nothing sent before it acts any more
         if mic:
             mic.discard_utterance()
@@ -407,8 +466,15 @@ def main(argv: list[str] | None = None) -> None:
                 toggle_sleep()
             if sleeper.away(now):
                 go_to_sleep("away")
+            if recal_end and now > recal_end:
+                recal_end = 0
+                bus.emit("calibration", sticky="calibration", phase="end")
             if sleeper.asleep:
                 while_asleep()
+                time.sleep(TICK_S)
+                continue
+            if recal:
+                while_recalibrating()
                 time.sleep(TICK_S)
                 continue
             f = face.latest

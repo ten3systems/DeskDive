@@ -114,25 +114,40 @@ def main(argv: list[str] | None = None) -> None:
     area.connect("draw", on_draw)
 
     conn: list[socket.socket] = []
-    region: list = [0]  # the input region in use, to change it only when needed
+    region: list = [None]  # the input region in use, to change it only when needed
 
     def set_input_region(*_):
         # Only the dot takes the mouse: every other click and scroll goes to the window below.
-        r = st.grab_rect()
-        if not st.drag and [r] != region:
-            region[:] = [r]
-            win.input_shape_combine_region(cairo.Region(cairo.RectangleInt(*r)) if r else cairo.Region())
+        rects = st.click_rects()
+        if not st.drag and rects != region:
+            region[:] = rects
+            win.input_shape_combine_region(cairo.Region([cairo.RectangleInt(*r) for r in rects]))
 
-    def send_place(done: bool) -> None:
-        if conn and st.sprite:
+    def send(msg: dict) -> None:
+        if conn:
             try:
-                conn[0].sendall((json.dumps({"type": "companion_move", "x": st.sprite[0], "y": st.sprite[1], "done": done}) + "\n").encode())
+                conn[0].sendall((json.dumps(msg) + "\n").encode())
             except OSError:
                 pass
 
+    def send_place(done: bool) -> None:
+        if st.sprite:
+            send({"type": "companion_move", "x": st.sprite[0], "y": st.sprite[1], "done": done})
+
+    pressed = [None]  # where the button went down on the dot, to tell a click from a drag
+
     def on_press(_w, e):
-        if e.button == 1 and st.grab_rect():
+        if e.button != 1:
+            return True
+        if st.calib and st.calib.get("phase") in ("cal", "check", "working"):
+            send({"type": "calibration_cancel"})
+        elif st.petals:
+            pid = st.petal_at(e.x, e.y)
+            if pid:
+                send({"type": "menu_click", "id": pid})
+        elif st.grab_rect():
             st.drag = (e.x - st.sprite[0], e.y - st.sprite[1])
+            pressed[0] = (e.x, e.y)
             send_place(False)
         return True
 
@@ -148,6 +163,9 @@ def main(argv: list[str] | None = None) -> None:
             st.drag_to(e.x, e.y)
             st.drag = None
             send_place(True)
+            if pressed[0] and abs(e.x - pressed[0][0]) + abs(e.y - pressed[0][1]) < 6:
+                send({"type": "companion_click"})
+            pressed[0] = None
             set_input_region()
             area.queue_draw()
         return True

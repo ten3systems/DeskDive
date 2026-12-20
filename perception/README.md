@@ -187,6 +187,19 @@ only, with `wmctrl`); nothing happens if it already has focus, the menu is open,
 The counts leave out the rule that the window must not have focus already, and for the wink
 that the tracker still sees an eye, so live numbers should be lower.
 
+## Recalibrating, and the mouse
+
+Settings > Recalibrate eye tracker (with `--gaze tobiifree`) asks first, then shows 5
+yellow dots to calibrate on and 13 red ones to check with, about a minute in all. The
+tobiifree bridge does the calibrating, asked over its UDP link with the shared token, and
+saves the result where its `--calibration` points (the previous file kept as `.bak`). From
+the check ddperc fits the edge correction and saves it to `--gaze-correction`
+(default `~/.config/ddperc/gaze-corr.json`); both take effect at once. A click anywhere
+stops it; stopped before the calibration finished, the old one is put back.
+
+When the eyes can't work it, the mouse can: click the dot to open the menu (or wake it),
+click a circle to pick it. A menu opened or used by mouse doesn't close when you look away.
+
 ## Sleep and wake
 
 Asleep, the mic is closed (in ddperc and in DeskDive, and nothing heard before the sleep

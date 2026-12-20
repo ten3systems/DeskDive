@@ -214,6 +214,8 @@ class RadialMenu:
         self._kept = (self.settings.open_ms, self.settings.pick_ms)  # times to go back to without a yes
         self._question: Optional[tuple[str, str, Callable[[bool], None]]] = None  # id, text, what to do with the answer
         self._question_ms = cfg.timeout_ms
+        self.mouse = False  # opened or used with the mouse: looking away doesn't close it then
+        self.can_recalibrate = False  # the eye tracker can be recalibrated from Settings
         self.triggers: list[str] = []  # focus triggers that work here; none = not in the menu
         self.reading: Optional[bool] = None  # whether reading mode is on; None = not available, so not in the menu
         self._active_ms = 0  # opened, or last used a Settings item
@@ -236,7 +238,8 @@ class RadialMenu:
             return [*self.cfg.items, *reading, self.SETTINGS]
         if self.page == "settings":
             return [self.TIMING, self.MIC, *([self.FOCUS] if self.triggers else []),
-                    MenuItem("hints", f"Hints: {'on' if self.settings.hints else 'off'}"), self.BACK]
+                    MenuItem("hints", f"Hints: {'on' if self.settings.hints else 'off'}"),
+                    *([MenuItem("recalibrate", "Recalibrate eye tracker")] if self.can_recalibrate else []), self.BACK]
         if self.page == "focus":
             return [*(MenuItem(f"focus:{f}", f"{TRIGGERS[f]}: {'on' if f in self.settings.focus else 'off'}") for f in self.triggers), self.BACK]
         if self.page == "question":
@@ -249,7 +252,8 @@ class RadialMenu:
         return [MenuItem("open_slower", f"Open slower ({o:.1f} s)"), MenuItem("open_faster", f"Open faster ({o:.1f} s)"),
                 MenuItem("pick_slower", f"Pick slower ({p:.1f} s)"), MenuItem("pick_faster", f"Pick faster ({p:.1f} s)"), self.BACK]
 
-    def open(self, t_ms: int) -> MenuEvent:
+    def open(self, t_ms: int, mouse: bool = False) -> MenuEvent:
+        self.mouse = mouse
         return self._show("main", t_ms)
 
     def ask(self, qid: str, text: str, then: Callable[[bool], None], t_ms: int, picked: Optional[Petal] = None,
@@ -267,7 +271,7 @@ class RadialMenu:
         self.anchor = anchor
 
     def answer(self, yes: bool, by: str) -> list[MenuEvent]:
-        """Answer the open question; `by` is nod, shake, gaze, swipe_left, sleep or timeout."""
+        """Answer the open question; `by` is nod, shake, gaze, click, swipe_left, sleep or timeout."""
         if not self.asking or self._question is None:
             return []
         (qid, _, then), self._question = self._question, None
@@ -352,6 +356,8 @@ class RadialMenu:
             self.settings.hints = not self.settings.hints
             self.settings.save()
             return [self._show("settings", t_ms, p)]
+        if i == "recalibrate":
+            return [self.ask("recalibrate", "Recalibrate the eye tracker? It takes about a minute", lambda yes: None, t_ms, p)]
         if i.startswith("focus:"):
             on = set(self.settings.focus) ^ {i[6:]}
             self.settings.focus = [f for f in TRIGGERS if f in on]
@@ -374,6 +380,16 @@ class RadialMenu:
         ask = self._leave_timing(t_ms, p) if self.page == "timing" else None
         return [ask or self._show("main" if self.page == "settings" else "settings", t_ms, p)]
 
+    def click(self, item_id: str, t_ms: int) -> list[MenuEvent]:
+        """A mouse click on a petal picks it, for when the eyes can't."""
+        p = next((p for p in self.petals if p.item.id == item_id), None)
+        if not p:
+            return []
+        self.mouse = True
+        if self.page == "question":
+            return self.answer(p.item is self.YES, "click")
+        return self._picked(p, t_ms)
+
     def push(self, s: GazeSample) -> list[MenuEvent]:
         self.picked = None
         if not self.is_open:
@@ -393,7 +409,7 @@ class RadialMenu:
             if (progress > 0 and abs(progress - last) >= 0.1) or (progress == 0 and last > 0):
                 self._hover[p.item.id] = progress
                 out.append(MenuEvent("menu_hover", {"id": p.item.id, "p": round(progress, 2)}))
-        if s.valid and self.page != "question":  # a question can be nodded at from anywhere
+        if s.valid and self.page != "question" and not self.mouse:  # a question can be nodded at from anywhere
             near = self.anchor.contains(s.x, s.y, 40) or any(r.contains(s.x, s.y, 40) for p in self.petals for r in (p.rect, p.label_rect)) \
                 or (self._came_from is not None and self._came_from.contains(s.x, s.y, 40))
             if near:
