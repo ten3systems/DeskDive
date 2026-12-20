@@ -36,7 +36,7 @@ class FaceSignals:
 class IntentConfig:
     max_yaw: float = 28.0
     max_pitch: float = 22.0
-    arm_threshold: float = 0.45  # a false arm alone releases nothing now; raising it risks misses
+    arm_threshold: float = 0.31  # TURBO mic-215843 replay: 4/4 phrases, 1 false open (0.45 missed 4/4)
     ema_alpha: float = 0.35
     armed_timeout_ms: int = 1500  # armed with no speech -> close
     hold_ms: int = 700  # silence after speech before closing

@@ -19,7 +19,7 @@ FRAME_SAMPLES = RATE * FRAME_MS // 1000
 
 
 class Mic:
-    def __init__(self, device: Optional[str | int] = None, preroll_ms: int = 1000, vad_mode: int = 2):
+    def __init__(self, device: Optional[str | int] = None, preroll_ms: int = 2000, vad_mode: int = 2):
         import sounddevice as sd
         import webrtcvad
 

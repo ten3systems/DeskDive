@@ -36,6 +36,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--activation-px", type=int, default=240,
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
     ap.add_argument("--dwell-ms", type=int, default=400)
+    ap.add_argument("--arm-threshold", type=float, default=IntentConfig.arm_threshold, help="speak-intent score that arms the mic gate")
+    ap.add_argument("--preroll-ms", type=int, default=2000, help="local audio kept before the gate opens (released with the utterance)")
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--mic", default=None, help="sounddevice input device")
     ap.add_argument("--utt-dir", type=Path, default=Path.home() / ".cache/ddperc/utterances")
@@ -72,14 +74,14 @@ def main(argv: list[str] | None = None) -> None:
     if not a.no_audio:
         from .audio import Mic
 
-        mic = Mic(a.mic)
+        mic = Mic(a.mic, preroll_ms=a.preroll_ms)
         mic.start()
 
     bus = EventBus(echo=a.echo)
     bus.start()
     print(f"events: {bus.path}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
 
-    gate = MicGate(IntentConfig())
+    gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold))
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
     activation = companion.grown_to(a.activation_px)

@@ -34,6 +34,9 @@ on mm about the display centre). Fitted per rig and person, so it stays outside 
 The companion's gaze activation zone is `--activation-px 240` (about 51 mm on this panel),
 larger than the 96 px sprite, because 96 px is only 20 mm, about the tracker's edge error.
 
+Mic gate tuning flags: `--arm-threshold 0.31` (default; tuned on one TURBO session, `ddperc-replay`
+reproduces it) and `--preroll-ms 2000` (the gate opened 0.4 to 1.8 s after speech began, so 1 s clipped).
+
 Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X11 only),
 `--gaze tobiifree` / `--gaze talon` (Tobii, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
 `--feature-log feats.jsonl` (per-frame blendshapes and VAD frames for tuning the gate offline).
@@ -47,7 +50,7 @@ ddperc-replay feats.jsonl --arm 0.5 --motion 0.08 --idle-close 700
 ## What to check in the spike
 
 1. **Mic gate**: say something after a pause. Each released utterance lands in
-   `~/.cache/ddperc/utterances/`. Listen to the first word: the 1 s pre-roll should
+   `~/.cache/ddperc/utterances/`. Listen to the first word: the 2 s pre-roll should
    mean nothing is clipped. Count false opens (yawns, chewing, talking to someone off
    screen) and misses.
 2. **Dwell**: does the head pointer land on the companion corner reliably, and does
