@@ -79,6 +79,17 @@ pub enum PerceptionEvent {
         t: i64,
         target: String,
     },
+    GazeWindow {
+        t: i64,
+        #[serde(default)]
+        window: Option<serde_json::Value>,
+        #[serde(default)]
+        x: f64,
+        #[serde(default)]
+        y: f64,
+        #[serde(default)]
+        source: Option<String>,
+    },
     MenuOpen {
         t: i64,
     },

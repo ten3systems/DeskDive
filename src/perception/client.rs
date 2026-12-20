@@ -4,6 +4,8 @@
 //! channel. While disconnected the gate reads `Closed` (fail closed).
 use std::{path::PathBuf, time::Duration};
 
+use tokio::time::Instant;
+
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     net::UnixStream,
@@ -18,10 +20,21 @@ const BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// A single line longer than this is treated as a broken stream.
 const MAX_LINE: usize = 64 * 1024;
 
+/// The window under the user's latest fixation, as reported by ddperc.
+#[derive(Clone, Debug)]
+pub struct GazeContext {
+    pub window: Option<serde_json::Value>,
+    pub x: f64,
+    pub y: f64,
+    pub source: Option<String>,
+    pub at: Instant,
+}
+
 #[derive(Clone)]
 pub struct PerceptionHandle {
     events: broadcast::Sender<PerceptionEvent>,
     gate: watch::Receiver<GateState>,
+    gaze: watch::Receiver<Option<GazeContext>>,
     connected: watch::Receiver<bool>,
     cancel: CancellationToken,
 }
@@ -32,6 +45,10 @@ impl PerceptionHandle {
     }
     pub fn gate(&self) -> watch::Receiver<GateState> {
         self.gate.clone()
+    }
+    /// Latest gaze/window context, if one arrived while connected.
+    pub fn gaze(&self) -> Option<GazeContext> {
+        self.gaze.borrow().clone()
     }
     pub fn connected(&self) -> watch::Receiver<bool> {
         self.connected.clone()
@@ -49,14 +66,16 @@ impl PerceptionClient {
         let (events, _) = broadcast::channel(256);
         let (gate_tx, gate) = watch::channel(GateState::Closed);
         let (conn_tx, connected) = watch::channel(false);
+        let (gaze_tx, gaze) = watch::channel(None);
         let cancel = CancellationToken::new();
         let handle = PerceptionHandle {
             events: events.clone(),
             gate,
+            gaze,
             connected,
             cancel: cancel.clone(),
         };
-        tokio::spawn(run(path, events, gate_tx, conn_tx, cancel));
+        tokio::spawn(run(path, events, gate_tx, gaze_tx, conn_tx, cancel));
         handle
     }
 }
@@ -65,6 +84,7 @@ async fn run(
     path: PathBuf,
     events: broadcast::Sender<PerceptionEvent>,
     gate: watch::Sender<GateState>,
+    gaze: watch::Sender<Option<GazeContext>>,
     connected: watch::Sender<bool>,
     cancel: CancellationToken,
 ) {
@@ -81,9 +101,10 @@ async fn run(
                 warned = false;
                 backoff = BACKOFF_MIN;
                 connected.send_replace(true);
-                read_stream(stream, &events, &gate, &cancel).await;
+                read_stream(stream, &events, &gate, &gaze, &cancel).await;
                 connected.send_replace(false);
                 gate.send_replace(GateState::Closed);
+                gaze.send_replace(None);
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -111,6 +132,7 @@ async fn read_stream(
     stream: UnixStream,
     events: &broadcast::Sender<PerceptionEvent>,
     gate: &watch::Sender<GateState>,
+    gaze: &watch::Sender<Option<GazeContext>>,
     cancel: &CancellationToken,
 ) {
     let mut reader = BufReader::new(stream);
@@ -127,8 +149,26 @@ async fn read_stream(
         let Some(ev) = PerceptionEvent::parse(line.trim_end()) else {
             continue;
         };
-        if let PerceptionEvent::Gate { state, .. } = &ev {
-            gate.send_replace(*state);
+        match &ev {
+            PerceptionEvent::Gate { state, .. } => {
+                gate.send_replace(*state);
+            }
+            PerceptionEvent::GazeWindow {
+                window,
+                x,
+                y,
+                source,
+                ..
+            } => {
+                gaze.send_replace(Some(GazeContext {
+                    window: window.clone(),
+                    x: *x,
+                    y: *y,
+                    source: source.clone(),
+                    at: Instant::now(),
+                }));
+            }
+            _ => {}
         }
         let _ = events.send(ev);
     }
@@ -153,6 +193,11 @@ mod tests {
             .await
             .unwrap();
         gate.wait_for(|g| *g == GateState::Open).await.unwrap();
+        conn.write_all(
+            b"{\"t\":2,\"type\":\"gaze_window\",\"window\":{\"app\":\"kitty\"},\"x\":5,\"y\":6}\n",
+        )
+        .await
+        .unwrap();
         let first = events.recv().await.unwrap();
         assert!(matches!(
             first,
@@ -163,9 +208,16 @@ mod tests {
         ));
         let second = events.recv().await.unwrap();
         assert!(matches!(second, PerceptionEvent::Dwell { .. }));
+        let third = events.recv().await.unwrap();
+        assert!(matches!(third, PerceptionEvent::GazeWindow { .. }));
+        let g = h.gaze().expect("gaze context");
+        assert_eq!(g.window.unwrap()["app"], "kitty");
+        assert_eq!((g.x, g.y), (5.0, 6.0));
 
         drop(conn);
         gate.wait_for(|g| *g == GateState::Closed).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(h.gaze().is_none(), "gaze context cleared on disconnect");
 
         // reconnects when the sidecar comes back
         let (mut conn, _) = listener.accept().await.unwrap();

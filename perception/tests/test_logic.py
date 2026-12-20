@@ -368,3 +368,34 @@ def test_overlay_state_follows_events():
     assert not st.apply({"type": "gaze", "x": 1, "y": 1})  # gaze ignored unless --show-gaze
     st.apply({"type": "menu_close", "reason": "selected"})
     assert st.petals == [] and st.sprite == (1, 2, 3, 4)
+
+
+def _fixture(name):
+    import json, pathlib
+    return json.loads((pathlib.Path(__file__).parent / "fixtures" / name).read_text())
+
+
+def test_hyprland_window_at_prefers_floating_and_visible_workspace():
+    from ddperc.windows import parse_hyprland, window_at
+    wins = parse_hyprland(_fixture("hypr_clients.json"), _fixture("hypr_monitors.json"))
+    assert {w.app for w in wins} == {"firefox", "kitty", "pavucontrol"}  # slack is on a hidden workspace
+    assert window_at(wins, 500, 500).app == "pavucontrol"  # floating above firefox
+    assert window_at(wins, 1500, 1200).app == "firefox"
+    k = window_at(wins, 4000, 100)
+    assert k.app == "kitty" and k.focused
+
+
+def test_niri_window_geometry_from_layout():
+    from ddperc.windows import parse_niri, window_at
+    f = _fixture("niri.json")
+    wins = parse_niri(f["windows"], f["workspaces"], f["outputs"])
+    assert [w.app for w in wins] == ["firefox", "kitty"]  # off-view and inactive workspace dropped
+    k = window_at(wins, 3000, 700)
+    assert k.app == "kitty" and (k.x, k.y, k.w, k.h) == (2564, 4, 2552, 1432)
+    assert window_at(wins, 2, 2) is None  # inside the border, outside the window
+
+
+def test_window_event_shape():
+    from ddperc.windows import WindowInfo
+    ev = WindowInfo("1", "kitty", "zsh", 1, 2, 3, 4, focused=True).to_event()
+    assert ev == {"id": "1", "app": "kitty", "title": "zsh", "rect": [1, 2, 3, 4], "focused": True, "floating": False}

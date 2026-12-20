@@ -82,6 +82,7 @@ still written (`"truncated": true` on its event).
 | `fixation`, `fixation_end` | `x`, `y`, `ms` |
 | `companion` (sticky) | `sprite`, `zone`, `screen` |
 | `gaze` (30 Hz, `--gaze-hz`) | `x`, `y`, `valid` |
+| `fixation` / `gaze_window` (sticky) | `x`, `y`, `window` / `window`, `x`, `y`, `source` |
 | `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `petals` [{id,label,rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 
@@ -134,6 +135,15 @@ override-redirect window. Run it with a Python that can import `gi` (system Pyth
 venv made with `--system-site-packages`). ddperc replays the companion position, gate
 state and an open menu to late joiners, so start order doesn't matter.
 
+## Which window you're looking at
+
+Each `fixation` carries the window under it, and `gaze_window` (sticky) fires when that
+window changes: `{"id","app","title","rect":[x,y,w,h],"focused","floating"}`. Sources,
+auto-detected: Hyprland (`hyprctl -j clients/monitors`), niri (`niri msg --json
+windows/workspaces/outputs`, needs the WindowLayout fields from niri 25.08+), X11 (EWMH
+stacking list). Floating windows win over tiled ones under the same point. `--no-windows`
+turns it off.
+
 ## DeskDive side (Rust, feature `perception`)
 
 ```sh
@@ -146,6 +156,10 @@ microphone: the Speech role gets silence unless ddperc's gate is `open`/`hold`. 
 `verify` audio is held, then released on `open` or dropped on `closed`. If ddperc
 isn't running or the socket drops, the gate stays closed (fail closed); DeskDive
 reconnects with backoff. Pre-roll: `DESKDIVE_PERCEPTION_PREROLL_MS` (default 2000).
+
+MCP `desktop_observe` results gain a `gaze` field when ddperc reported a fixation in the
+last 10 s: `{"window":{...},"point":[x,y],"age_ms":n,"source":"niri"}`, so a coding agent
+driving DeskDive knows what you're looking at. (DeskDive's own Brain doesn't use it yet.)
 
 Menu selections: `mute` toggles DeskDive's mute, `pause_resume` pauses or resumes,
 `stop` is the HUD Stop (ends the session), items with `command` are sent as commands.

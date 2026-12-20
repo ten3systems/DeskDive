@@ -117,6 +117,9 @@ async fn serve_loop(
     mut reader: impl AsyncBufRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
 ) -> Result<(), McpError> {
+    // Connect early so gaze context is already there by the first observe.
+    #[cfg(feature = "perception")]
+    let _ = crate::perception::shared();
     let mut line = Vec::new();
     let mut last_view = None;
     let mut queued = VecDeque::<Packet>::new();
@@ -699,6 +702,12 @@ async fn screenshot(
     meta["height"] = json!(height);
     meta["observation_id"] = json!(id);
     meta["envelope"] = json!(header);
+    // Where the user is looking (ddperc). Outside `geometry`, so gaze
+    // movement alone never defeats the unchanged-frame check.
+    #[cfg(feature = "perception")]
+    if let Some(gaze) = crate::perception::gaze_context_json() {
+        meta["gaze"] = gaze;
+    }
     Ok(json!({
         "content": [
             {"type": "text", "text": meta.to_string()},
@@ -790,6 +799,12 @@ async fn screenshot_encoded(
     meta["height"] = json!(height);
     meta["observation_id"] = json!(id);
     meta["envelope"] = json!(header);
+    // Where the user is looking (ddperc). Outside `geometry`, so gaze
+    // movement alone never defeats the unchanged-frame check.
+    #[cfg(feature = "perception")]
+    if let Some(gaze) = crate::perception::gaze_context_json() {
+        meta["gaze"] = gaze;
+    }
     Ok(json!({
         "content": [
             {"type": "text", "text": meta.to_string()},

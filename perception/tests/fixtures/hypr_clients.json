@@ -1,0 +1,4 @@
+[{"address":"0xa1","mapped":true,"hidden":false,"at":[0,0],"size":[2560,1440],"workspace":{"id":1},"floating":false,"class":"firefox","title":"Docs","focusHistoryID":1},
+ {"address":"0xa2","mapped":true,"hidden":false,"at":[2560,0],"size":[2560,1440],"workspace":{"id":1},"floating":false,"class":"kitty","title":"zsh","focusHistoryID":0},
+ {"address":"0xa3","mapped":true,"hidden":false,"at":[300,300],"size":[800,600],"workspace":{"id":1},"floating":true,"class":"pavucontrol","title":"Volume","focusHistoryID":2},
+ {"address":"0xa4","mapped":true,"hidden":false,"at":[0,0],"size":[5120,1440],"workspace":{"id":2},"floating":false,"class":"slack","title":"Slack","focusHistoryID":3}]

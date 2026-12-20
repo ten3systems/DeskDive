@@ -16,7 +16,7 @@ mod events;
 mod gated_audio;
 
 pub use actions::spawn_menu_actions;
-pub use client::{PerceptionClient, PerceptionHandle};
+pub use client::{GazeContext, PerceptionClient, PerceptionHandle};
 pub use events::{GateState, PerceptionEvent};
 pub use gated_audio::GatedAudio;
 
@@ -88,4 +88,23 @@ fn shared_with(path: PathBuf) -> PerceptionHandle {
 /// Must be called from within the tokio runtime.
 pub fn shared() -> Option<PerceptionHandle> {
     enabled_socket().map(shared_with)
+}
+
+/// Gaze context older than this is not reported (the user looked elsewhere
+/// without a new fixation, or tracking was lost).
+const GAZE_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// JSON for observation results: the window under the user's latest fixation.
+pub fn gaze_context_json() -> Option<serde_json::Value> {
+    let g = shared()?.gaze()?;
+    let age = g.at.elapsed();
+    if age > GAZE_FRESH {
+        return None;
+    }
+    Some(serde_json::json!({
+        "window": g.window,
+        "point": [g.x.round() as i64, g.y.round() as i64],
+        "age_ms": age.as_millis() as u64,
+        "source": g.source,
+    }))
 }

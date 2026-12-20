@@ -16,6 +16,7 @@ from .events import EventBus
 from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 from .menu import MenuConfig, RadialMenu
+from .windows import CachedLocator, detect as detect_windows
 
 TICK_S = 1 / 60
 FACE_EMIT_MS = 100
@@ -38,6 +39,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
     ap.add_argument("--menu", type=Path, help="radial menu items/layout JSON (default: dictate, mute, pause/resume, stop)")
     ap.add_argument("--no-menu", action="store_true", help="companion dwell only emits `dwell`, no fly-out")
+    ap.add_argument("--no-windows", action="store_true", help="don't look up the window under each fixation")
     ap.add_argument("--gaze-hz", type=int, default=30, help="rate of `gaze` events for the overlay's gaze dot (0 = off)")
     ap.add_argument("--dwell-ms", type=int, default=400)
     ap.add_argument("--arm-threshold", type=float, default=IntentConfig.arm_threshold, help="speak-intent score that arms the mic gate")
@@ -86,7 +88,6 @@ def main(argv: list[str] | None = None) -> None:
 
     bus = EventBus(echo=a.echo)
     bus.start()
-    print(f"events: {bus.path}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
 
     gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
@@ -95,6 +96,10 @@ def main(argv: list[str] | None = None) -> None:
     dwell = DwellTarget("companion", activation, dwell_ms=a.dwell_ms)
     menu = None if a.no_menu else RadialMenu(MenuConfig.load(a.menu) if a.menu else MenuConfig(), activation, (sw, sh))
     last_gaze_emit = 0
+    win_src = None if a.no_windows else detect_windows()
+    locator = CachedLocator(win_src) if win_src else None
+    last_window_id = None
+    print(f"events: {bus.path}  windows={locator.name if locator else 'off'}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
     bus.emit("companion", sticky="companion", sprite=[companion.x, companion.y, companion.w, companion.h],
              zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh])
     flog = a.feature_log.open("a") if a.feature_log else None
@@ -152,7 +157,14 @@ def main(argv: list[str] | None = None) -> None:
                     if ended:
                         bus.emit("fixation_end", x=round(ended.x), y=round(ended.y), ms=ended.duration_ms)
                     if started:
-                        bus.emit("fixation", x=round(started.x), y=round(started.y))
+                        w = locator.at(started.x, started.y) if locator else None
+                        wev = w.to_event() if w else None
+                        bus.emit("fixation", x=round(started.x), y=round(started.y), window=wev)
+                        wid = w.id if w else None
+                        if wid != last_window_id:
+                            last_window_id = wid
+                            bus.emit("gaze_window", sticky="gaze_window", window=wev,
+                                     x=round(started.x), y=round(started.y), source=locator.name if locator else None)
                     if a.gaze_hz and now - last_gaze_emit >= 1000 // a.gaze_hz:
                         last_gaze_emit = now
                         bus.emit("gaze", x=round(s.x), y=round(s.y), valid=s.valid)
