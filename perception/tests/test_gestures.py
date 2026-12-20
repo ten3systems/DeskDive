@@ -129,3 +129,19 @@ def test_hand_gestures_suppressed_while_talking():
         if ev:
             out.append(ev.gesture)
     assert out == []
+
+
+def test_answer_gesture_reads_one_small_nod_or_shake():
+    from ddperc.gestures import AnswerGesture
+
+    def run(yaw, pitch, ms=500):
+        g, out = AnswerGesture(), []
+        for t in range(0, 3000, 33):
+            k = math.sin(math.pi * (t - 1000) / ms) if 1000 <= t < 1000 + ms else 0.0
+            r = g.push(t, -8 + yaw * k, 5 + pitch * k)
+            out += [r] if r else []
+        return out
+
+    assert run(0.5, 5) == ["nod"] and run(8, 1) == ["shake"] and run(-6, 2) == ["shake"]
+    assert run(1, 1.5) == []
+    assert run(0, 8, ms=2500) == []  # slowly looking down and up is not a nod

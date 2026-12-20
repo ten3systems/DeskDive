@@ -5,7 +5,7 @@
     ddperc-reactions segment --out DIR [--features LOG.jsonl]
     ddperc-reactions clips   REC.mp4 --crop X,Y,W,H --out DIR
     ddperc-reactions run     REC.mp4 --crop X,Y,W,H --out DIR   # extract + segment + clips
-    ddperc-reactions label   --out DIR [--port 8765]           # local labelling page
+    ddperc-reactions label   --out DIR [--recording REC.mp4]   # local labelling page
 
 DIR defaults under ~/.cache/ddperc/reactions/<recording stem>. It holds face crops of
 whoever is in the crop, so it stays on this machine: the label server binds 127.0.0.1 only
@@ -239,7 +239,24 @@ def cmd_clips(a) -> None:
 LABEL_HTML = Path(__file__).with_name("labeller.html")
 
 
-def make_handler(d: Path):
+CONTEXT_S = 5  # either side of the peak; the page marks the moment assuming the same
+
+
+def context_clip(d: Path, recording: Path, m: dict) -> Path:
+    """The recording around one moment, whole picture and sound. Made when first asked for."""
+    out = d / "context" / f"{m['id']}-{m['peak_ms']}.mp4"
+    if not out.exists():
+        out.parent.mkdir(exist_ok=True)
+        start = max(0.0, m["peak_ms"] / 1000 - CONTEXT_S)
+        tmp = out.with_name(f"{out.stem}.{time.monotonic_ns()}.tmp.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{start:.3f}", "-i", str(recording),
+                        "-t", f"{m['peak_ms'] / 1000 + CONTEXT_S - start:.3f}", "-vf", "scale=-2:540", "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(tmp)], check=True)
+        tmp.replace(out)
+    return out
+
+
+def make_handler(d: Path, recording: Path | None = None):
     moments_path = d / "moments.json"
     labels_path = d / "labels.jsonl"
     clips = (d / "clips").resolve()
@@ -276,6 +293,7 @@ def make_handler(d: Path):
             elif path == "/api/moments":
                 data = json.loads(moments_path.read_text())
                 data["source"] = d.name
+                data["context"] = recording is not None
                 data["verdicts"] = R.latest_labels(labels_path)
                 self._json(data)
             elif path.startswith("/clips/"):
@@ -284,6 +302,13 @@ def make_handler(d: Path):
                     self._send(HTTPStatus.NOT_FOUND, b"", "text/plain")
                     return
                 self._send(HTTPStatus.OK, p.read_bytes(), "video/mp4")
+            elif path.startswith("/context/") and recording:
+                moments = json.loads(moments_path.read_text())["moments"]
+                m = next((m for m in moments if path == f"/context/{m['id']}.mp4"), None)
+                if m is None:
+                    self._send(HTTPStatus.NOT_FOUND, b"", "text/plain")
+                    return
+                self._send(HTTPStatus.OK, context_clip(d, recording, m).read_bytes(), "video/mp4")
             else:
                 self._send(HTTPStatus.NOT_FOUND, b"", "text/plain")
 
@@ -319,7 +344,7 @@ def cmd_label(a) -> None:
     d = out_dir(a)
     if not (d / "moments.json").exists():
         sys.exit(f"no moments.json in {d}; run segment first")
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(d))
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(d, a.recording))
     print(f"labelling {d} at http://127.0.0.1:{a.port}/  (Ctrl-C to stop; labels -> {d / 'labels.jsonl'})")
     try:
         srv.serve_forever()
@@ -362,7 +387,7 @@ def main(argv=None) -> None:
     p.add_argument("--features", type=Path, help="features jsonl (default DIR/features.jsonl; a ddperc --feature-log works too)")
     p = sub.add_parser("clips"); common(p, crop=True); p.add_argument("--force", action="store_true")
     p = sub.add_parser("run"); common(p, crop=True); p.add_argument("--fps", type=float, default=10.0); p.add_argument("--force", action="store_true")
-    p = sub.add_parser("label"); common(p, video=False); p.add_argument("--port", type=int, default=8765)
+    p = sub.add_parser("label"); common(p, video=False); p.add_argument("--port", type=int, default=8765); p.add_argument("--recording", type=Path, help="the original recording: adds a button that plays 5 s either side of a moment, with sound")
     p = sub.add_parser("summary"); common(p, video=False)
     for name in ("segment", "run"):
         sp = sub.choices[name]

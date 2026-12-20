@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Optional, Sequence
 
 
@@ -158,6 +159,52 @@ class HeadGestures:
             if suppressed:  # e.g. while you're talking: people nod mid-sentence
                 return None
         return ev
+
+
+class AnswerGesture:
+    """One small nod or head shake, read as yes or no while a question is open.
+
+    The head leaves the pose it was resting in by `nod_deg` or `shake_deg` and is
+    back within `max_ms`. On Dave's recorded sitting this reads 8 of 10 nods and 10
+    of 10 shakes, none swapped. It also fires about 3 times a minute in lively
+    conversation, so it must only run while a question is open.
+    """
+
+    def __init__(self, nod_deg: float = 3.0, shake_deg: float = 4.0, max_ms: int = 900, rest_ms: int = 600, back: float = 0.5):
+        self.nod_deg, self.shake_deg, self.max_ms, self.rest_ms, self.back = nod_deg, shake_deg, max_ms, rest_ms, back
+        self.reset()
+
+    def reset(self) -> None:
+        self._rest: deque[tuple[int, float, float]] = deque()
+        self._move: Optional[list[float]] = None  # start ms, resting yaw and pitch, largest yaw and pitch change
+
+    def push(self, t: int, yaw: float, pitch: float, present: bool = True) -> Optional[str]:
+        """"nod", "shake" or None."""
+        if not present:
+            self.reset()
+            return None
+        if self._move is None:
+            self._rest.append((t, yaw, pitch))
+            while t - self._rest[0][0] > self.rest_ms:
+                self._rest.popleft()
+            if t - self._rest[0][0] < 0.6 * self.rest_ms:
+                return None
+            y0, p0 = (median(r[k] for r in self._rest) for k in (1, 2))
+            if abs(pitch - p0) < self.nod_deg and abs(yaw - y0) < self.shake_deg:
+                return None
+            self._move = [t, y0, p0, 0.0, 0.0]
+        m = self._move
+        dy, dp = abs(yaw - m[1]), abs(pitch - m[2])
+        m[3], m[4] = max(m[3], dy), max(m[4], dp)
+        if t - m[0] > self.max_ms:
+            self.reset()
+            return None
+        if t - m[0] < 60 or dp > self.back * max(m[4], self.nod_deg) or dy > self.back * max(m[3], self.shake_deg):
+            return None
+        self.reset()
+        if m[4] >= self.nod_deg and 1.2 * m[4] >= m[3]:
+            return "nod"
+        return "shake" if m[3] >= self.shake_deg and m[3] > 1.2 * m[4] else None
 
 
 # ---- hand --------------------------------------------------------------------------------

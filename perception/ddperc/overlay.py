@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> None:
 
     def set_connected(ok: bool) -> bool:
         if not ok:
-            st.gate, st.petals, st.dwell = "closed", [], 0.0
+            st.gate, st.petals, st.title, st.dwell = "closed", [], None, 0.0
             area.queue_draw()
         return False
 

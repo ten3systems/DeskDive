@@ -86,7 +86,9 @@ still written (`"truncated": true` on its event).
 | `heartbeat` | `gate` (every 250 ms) |
 | `gesture` | `gesture`, `intent` (or null), plus `dist`/`ms`/`score` |
 | `fixation` / `gaze_window` (sticky) | `x`, `y`, `window` / `window`, `x`, `y`, `source` |
-| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `page` (`main` or `timing`; re-sent when the page changes), `petals` [{id,label,rect,label_rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
+| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `page` (`main`, `settings`, `timing`, `mic` or `question`; re-sent when the page changes), `title` (the question), `petals` [{id,label,rect,label_rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
+| `menu_answer` | `id`, `yes`, `by` (`nod`, `shake`, `gaze` or `timeout`) |
+| `mic` (sticky) | `source` (PulseAudio name, null = system default), `label` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 
 ## Tobii 4C
@@ -114,12 +116,22 @@ item has a label and, further out on a connecting line, a round petal. Reading a
 never picks anything; look at its petal for 0.9 s to pick it (a blink doesn't reset it).
 Look away for 700 ms, or do nothing for 15 s, to cancel.
 
-The last item, Timing, opens a page that makes opening and picking slower or faster in
-0.2 s steps, from 0.3 to 2.5 s. One look is one step: look away from the petal and back for
-the next. Changes apply at once and are saved to `~/.config/ddperc/menu-timing.json`
-(`--menu-timing` to change). Saved times win over `petal_dwell_ms`; `--dwell-ms` wins over
-the saved opening time at start.
- Default items: Dictate (opens the mic once, no face check, closes
+The last item, Settings, has two pages:
+
+- **Timing** makes opening and picking slower or faster in 0.2 s steps, from 0.3 to 2.5 s.
+  One look is one step: look away from the petal and back for the next. Changes apply while
+  you try them; leaving the page asks whether to keep them.
+- **Microphone** lists the PulseAudio/PipeWire inputs, four at a time (More, or a flick up or
+  down with `--hands`, shows the rest). After a yes, both ddperc and DeskDive listen to it,
+  whatever the system default is. If it isn't connected at start, both use the default.
+
+Questions are answered by a small nod (yes) or head shake (no), or by looking at Yes or No.
+No answer within 15 s counts as no. The nod and shake detector used here is looser than the
+one behind `gesture` events, so it only runs while a question is open, and not while you talk.
+Settings are saved to `~/.config/ddperc/settings.json` (`--settings` to change). Saved times
+win over `petal_dwell_ms`; `--dwell-ms` and `--mic` win over the saved values at start.
+
+Default items: Dictate (opens the mic once, no face check, closes
 when you stop talking), Mute, Pause / resume, Stop. Custom items via `--menu menu.json`:
 
 ```json
@@ -173,7 +185,9 @@ ddperc-reactions label --out ~/.cache/ddperc/reactions/meeting  # http://127.0.0
   when it is 3 robust z above baseline for 200 ms; nearby spans merge into one moment. The
   strongest 60 are kept, plus ~15% calm samples so "neutral" gets labels too. The first guess
   is a fixed rule table in `reactions.propose`; confidence is lowered while you're talking.
-- Clips have no audio (the recording holds other people's voices). The label server binds
+- Clips have no audio. With `label --recording REC.mp4`, C plays 5 s either side of the moment
+  from the original recording with sound, everyone in the picture included; those previews are
+  made on request and kept in `context/` next to the clips. The label server binds
   127.0.0.1 and refuses other Host/Origin headers. Keys: Enter right, X no reaction, 0 not me,
   1-9/A/Q/W relabel, T own word, S skip, arrows to move. Labels append to `labels.jsonl`; the
   last answer per moment wins.

@@ -25,6 +25,7 @@ const MAX_HELD_SECS: usize = 10;
 pub struct GatedAudio {
     inner: Arc<dyn AudioBackend>,
     gate: watch::Receiver<GateState>,
+    mic: watch::Receiver<Option<String>>,
     preroll_samples: usize,
 }
 
@@ -32,11 +33,13 @@ impl GatedAudio {
     pub fn new(
         inner: Arc<dyn AudioBackend>,
         gate: watch::Receiver<GateState>,
+        mic: watch::Receiver<Option<String>>,
         preroll_ms: u32,
     ) -> Self {
         Self {
             inner,
             gate,
+            mic,
             preroll_samples: RATE * preroll_ms as usize / 1000,
         }
     }
@@ -103,12 +106,32 @@ impl GateCore {
 
 impl AudioBackend for GatedAudio {
     fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
-        let mut inner = self.inner.capture_16k();
+        let backend = self.inner.clone();
+        let mut mic = self.mic.clone();
         let mut gate = self.gate.clone();
-        let mut core = GateCore::new(self.preroll_samples);
+        let preroll = self.preroll_samples;
+        let mut core = GateCore::new(preroll);
         let (tx, mut rx) = mpsc::channel::<Result<Pcm, AudioError>>(64);
         tokio::spawn(async move {
-            while let Some(chunk) = inner.next().await {
+            let open = |source: Option<String>| match source {
+                Some(s) => backend.capture_16k_from(&s),
+                None => backend.capture_16k(),
+            };
+            let mut inner = open(mic.borrow_and_update().clone());
+            loop {
+                let chunk = tokio::select! {
+                    // Errors only once the client is gone; the current mic then stays.
+                    Ok(()) = mic.changed() => {
+                        // Audio from the old microphone must not follow into the new one.
+                        let source = mic.borrow_and_update().clone();
+                        tracing::info!("Perception: microphone is now {}", source.as_deref().unwrap_or("the system default"));
+                        core = GateCore::new(preroll);
+                        inner = open(source);
+                        continue;
+                    }
+                    chunk = inner.next() => chunk,
+                };
+                let Some(chunk) = chunk else { return };
                 match chunk {
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
@@ -207,7 +230,7 @@ mod tests {
     #[tokio::test]
     async fn stream_is_silent_until_gate_opens() {
         let (gtx, grx) = watch::channel(Closed);
-        let audio = GatedAudio::new(Arc::new(Scripted), grx, 0);
+        let audio = GatedAudio::new(Arc::new(Scripted), grx, watch::channel(None).1, 0);
         let mut s = audio.capture_16k();
         assert_eq!(s.next().await.unwrap().unwrap(), vec![0; 320]);
         gtx.send_replace(Open);
@@ -218,8 +241,33 @@ mod tests {
         assert!(got.iter().all(|v| *v == 7));
     }
 
+    #[tokio::test]
+    async fn changing_the_mic_switches_capture_and_drops_old_audio() {
+        let (_gate, grx) = watch::channel(Open);
+        let (mic, mrx) = watch::channel(None);
+        let audio = GatedAudio::new(Arc::new(Scripted), grx, mrx, 0);
+        let mut s = audio.capture_16k();
+        assert_eq!(s.next().await.unwrap().unwrap()[0], 7);
+        mic.send_replace(Some("yeti".into()));
+        let mut got = s.next().await.unwrap().unwrap();
+        while got[0] == 7 {
+            got = s.next().await.unwrap().unwrap();
+        }
+        assert_eq!(got, vec![4; 320]); // "yeti".len()
+        assert_eq!(s.next().await.unwrap().unwrap(), vec![4; 320]);
+    }
+
     struct Scripted;
     impl AudioBackend for Scripted {
+        fn capture_16k_from(&self, source: &str) -> BoxStream<'static, Result<Pcm, AudioError>> {
+            let v = source.len() as i16;
+            futures::stream::repeat_with(move || Ok(vec![v; 320]))
+                .then(|c| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    c
+                })
+                .boxed()
+        }
         fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
             futures::stream::repeat_with(|| Ok(vec![7i16; 320]))
                 .then(|c| async move {

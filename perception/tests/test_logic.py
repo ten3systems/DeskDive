@@ -393,9 +393,8 @@ def test_menu_times_out():
 
 def test_reading_any_label_never_picks_or_closes():
     m = _menu()
-    labels = [p["label_rect"] for p in m.open(0).fields["petals"]]
-    for page in ("main", "timing"):
-        for x, y, w, h in labels:
+    for page in ("main", "settings", "timing"):
+        for x, y, w, h in [p["label_rect"] for p in m._show(page, 0).fields["petals"]]:
             for dx in (-57, w // 2, w + 57):  # tracker error of ~12 mm to either side
                 m._show(page, 0)
                 evs = [e for t in range(0, 5000, 11) for e in m.push(GazeSample(t, x + dx, y + h / 2))]
@@ -409,31 +408,82 @@ def _look(m, pid, t, ms):
     return [e for k in range(t, t + ms, 11) for e in m.push(GazeSample(k, r.x + r.w / 2, r.y + r.h / 2))], t + ms
 
 
-def test_timing_page_changes_saves_and_clamps(tmp_path):
-    from ddperc.menu import MenuConfig, RadialMenu, Timing
-    path = tmp_path / "cfg" / "timing.json"
-    m = RadialMenu(MenuConfig(), Rect(4928, 1208, 240, 240), (5120, 1440), Timing(path=path))
-    m.open(0)
-    evs, t = _look(m, "timing", 0, 3000)  # staying there after it opens picks nothing more
-    assert [e.type for e in evs if e.type != "menu_hover"] == ["menu_open"] and m.page == "timing"
-    evs, t = _look(m, "pick_slower", t, 3000)  # one step per look, however long
-    assert m.timing.pick_ms == 1100 and m.timing.open_ms == 900 and "1.1 s" in m.petals[2].item.label
-    for _ in range(6):
-        for k in range(t, t + 400, 11):
-            m.push(GazeSample(k, m.anchor.x + 120, m.anchor.y + 120))
-        _, t = _look(m, "open_faster", t + 400, 1300)
-    assert m.timing.open_ms == Timing.MIN_MS and m.is_open
-    again = Timing(path=path)
-    again.restore()
-    assert (again.open_ms, again.pick_ms) == (300, 1100)
-    path.write_text("broken")
-    fresh = Timing(path=path)
-    fresh.restore()
-    assert (fresh.open_ms, fresh.pick_ms) == (900, 900)
-    for k in range(t, t + 400, 11):
+def _rest(m, t, ms=400):
+    for k in range(t, t + ms, 11):
         m.push(GazeSample(k, m.anchor.x + 120, m.anchor.y + 120))
-    evs, t = _look(m, "back", t + 400, 1300)
-    assert m.page == "main" and not [e for e in evs if e.type == "menu_select"]
+    return t + ms
+
+
+def _settings_menu(tmp_path, **kw):
+    from ddperc.menu import MenuConfig, RadialMenu, Settings
+    s = Settings(path=tmp_path / "cfg" / "settings.json")
+    m = RadialMenu(MenuConfig(), Rect(4928, 1208, 240, 240), (5120, 1440), s, **kw)
+    m.open(0)
+    _, t = _look(m, "settings", 0, 3000)  # staying there after it opens picks nothing more
+    assert m.page == "settings"
+    return m, s, _rest(m, t)
+
+
+def test_timing_needs_a_yes_to_stay(tmp_path):
+    from ddperc.menu import Settings
+    for yes in (True, False):
+        m, s, t = _settings_menu(tmp_path)
+        _, t = _look(m, "timing", t, 1300)
+        _, t = _look(m, "pick_slower", _rest(m, t), 3000)  # one step per look, however long
+        assert s.pick_ms == 1100 and "1.1 s" in m.petals[2].item.label and not s.path.exists()
+        evs, t = _look(m, "back", _rest(m, t), 1400)
+        assert m.asking and "1.1 s" in evs[-1].fields["title"]
+        evs = m.answer(yes, "nod" if yes else "shake")
+        assert [e.type for e in evs] == ["menu_answer", "menu_close"] and evs[0].fields["yes"] is yes
+        again = Settings(path=s.path)
+        again.restore()
+        assert s.pick_ms == again.pick_ms == (1100 if yes else 900)
+        s.path.unlink(missing_ok=True)
+
+
+def test_timing_left_by_looking_away_asks_and_no_answer_means_no(tmp_path):
+    m, s, t = _settings_menu(tmp_path)
+    _, t = _look(m, "timing", t, 1300)
+    for _ in range(6):
+        _, t = _look(m, "open_faster", _rest(m, t), 1300)
+    assert s.open_ms == s.MIN_MS
+    evs = [e for k in range(t, t + 20000, 11) for e in m.push(GazeSample(k, 100, 100))]
+    assert [e.type for e in evs if e.type != "menu_hover"] == ["menu_open", "menu_answer", "menu_close"]
+    assert evs[-2].fields["by"] == "timeout" and s.open_ms == 900 and not s.path.exists()
+
+
+def test_mic_page_lists_scrolls_and_switches_after_a_yes(tmp_path):
+    mics = [(f"src{i}", f"Mic {i}") for i in range(6)]
+    used = []
+    m, s, t = _settings_menu(tmp_path, mics=lambda: mics, on_mic=used.append)
+    s.mic = "src0"
+    _, t = _look(m, "mic", t, 1300)
+    assert [p.item.label for p in m.petals] == ["Mic 0 (in use)", "Mic 1", "Mic 2", "Mic 3", "More", "Back"]
+    assert m.scroll(-1, t) == []
+    assert m.scroll(1, t) and [p.item.label for p in m.petals] == ["Mic 4", "Mic 5", "More", "Back"]
+    _, t = _look(m, "mic:src5", _rest(m, t), 1400)
+    assert m.asking and not used
+    evs, t = _look(m, "yes", _rest(m, t), 1400)
+    assert used == ["src5"] and not m.is_open
+
+
+def test_damaged_settings_change_nothing(tmp_path):
+    from ddperc.menu import Settings
+    p = tmp_path / "s.json"
+    for text in ("broken", "[]", '{"open_ms": "x"}'):
+        p.write_text(text)
+        s = Settings(path=p)
+        s.restore()
+        assert (s.open_ms, s.pick_ms, s.mic) == (900, 900, None)
+
+
+def test_question_layout_is_clear_on_small_screens():
+    from ddperc.menu import MenuConfig, RadialMenu, _gap
+    for screen in ((5120, 1440), (2560, 1440), (1920, 1080)):
+        m = RadialMenu(MenuConfig(), Rect(screen[0] - 192, screen[1] - 232, 240, 240), screen)
+        for page in ("main", "settings", "timing", "question"):
+            m._show(page, 0)
+            assert min(_gap(a.label_rect, b.rect) for a in m.petals for b in m.petals) >= 73, (screen, page)
 
 
 def test_event_bus_replays_sticky_events_to_late_clients(tmp_path):

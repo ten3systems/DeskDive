@@ -58,6 +58,17 @@ impl LinuxAudio {
         }
     }
 
+    fn start_capture(&self, source: Option<String>) -> BoxStream<'static, Result<Pcm, AudioError>> {
+        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+        let program = self.arecord.clone();
+        tokio::spawn(async move {
+            if let Err(error) = capture(&program, source.as_deref(), &tx).await {
+                let _ = tx.send(Err(error)).await;
+            }
+        });
+        capture_stream(rx)
+    }
+
     async fn finish(&self, session: Arc<Session>) -> Result<(), AudioError> {
         let result = session.completion.clone().await;
         let mut output = self.output.lock().unwrap();
@@ -82,14 +93,11 @@ impl Drop for LinuxAudio {
 
 impl AudioBackend for LinuxAudio {
     fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
-        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
-        let program = self.arecord.clone();
-        tokio::spawn(async move {
-            if let Err(error) = capture(&program, &tx).await {
-                let _ = tx.send(Err(error)).await;
-            }
-        });
-        capture_stream(rx)
+        self.start_capture(None)
+    }
+
+    fn capture_16k_from(&self, source: &str) -> BoxStream<'static, Result<Pcm, AudioError>> {
+        self.start_capture(Some(source.to_owned()))
     }
 
     fn play_24k(&self, mut pcm: Pcm) -> BoxFuture<'_, Result<(), AudioError>> {
@@ -170,9 +178,15 @@ fn check_exit(status: ExitStatus) -> io::Result<()> {
 
 async fn capture(
     program: &Path,
+    source: Option<&str>,
     tx: &mpsc::Sender<Result<Pcm, AudioError>>,
 ) -> Result<(), AudioError> {
-    let mut child = command(program, "16000")
+    let mut cmd = command(program, "16000");
+    if let Some(source) = source {
+        // Only the ALSA "pulse" device honours PULSE_SOURCE; "default" may be PipeWire's own.
+        cmd.args(["-D", "pulse"]).env("PULSE_SOURCE", source);
+    }
+    let mut child = cmd
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|err| unavailable(program, err))?;

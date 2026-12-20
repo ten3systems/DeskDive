@@ -51,6 +51,7 @@ pub struct PerceptionHandle {
     gate: watch::Receiver<GateState>,
     gaze: watch::Receiver<Option<GazeContext>>,
     expression: watch::Receiver<Option<ExpressionContext>>,
+    mic: watch::Receiver<Option<String>>,
     connected: watch::Receiver<bool>,
     cancel: CancellationToken,
 }
@@ -70,6 +71,10 @@ impl PerceptionHandle {
     pub fn expression(&self) -> Option<ExpressionContext> {
         self.expression.borrow().clone()
     }
+    /// The microphone ddperc listens to; kept while disconnected, when the gate is closed anyway.
+    pub fn mic(&self) -> watch::Receiver<Option<String>> {
+        self.mic.clone()
+    }
     pub fn connected(&self) -> watch::Receiver<bool> {
         self.connected.clone()
     }
@@ -88,12 +93,14 @@ impl PerceptionClient {
         let (conn_tx, connected) = watch::channel(false);
         let (gaze_tx, gaze) = watch::channel(None);
         let (expr_tx, expression) = watch::channel(None);
+        let (mic_tx, mic) = watch::channel(None);
         let cancel = CancellationToken::new();
         let handle = PerceptionHandle {
             events: events.clone(),
             gate,
             gaze,
             expression,
+            mic,
             connected,
             cancel: cancel.clone(),
         };
@@ -102,6 +109,7 @@ impl PerceptionClient {
             gate: gate_tx,
             gaze: gaze_tx,
             expression: expr_tx,
+            mic: mic_tx,
         };
         tokio::spawn(run(path, sinks, conn_tx, cancel));
         handle
@@ -113,6 +121,7 @@ struct Sinks {
     gate: watch::Sender<GateState>,
     gaze: watch::Sender<Option<GazeContext>>,
     expression: watch::Sender<Option<ExpressionContext>>,
+    mic: watch::Sender<Option<String>>,
 }
 
 impl Sinks {
@@ -217,6 +226,7 @@ async fn read_stream(
             gate,
             gaze,
             expression,
+            mic,
         } = sinks;
         match &ev {
             PerceptionEvent::Gate { state, .. } => {
@@ -265,6 +275,13 @@ async fn read_stream(
                     talking: *talking,
                     since: Instant::now(),
                 }));
+            }
+            PerceptionEvent::Mic { source, .. } => {
+                mic.send_if_modified(|m| {
+                    let changed = m != source;
+                    m.clone_from(source);
+                    changed
+                });
             }
             _ => {}
         }

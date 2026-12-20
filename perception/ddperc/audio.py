@@ -6,7 +6,11 @@ syllable survives; the DeskDive integration will stream them to the Speech role.
 """
 from __future__ import annotations
 
+import json
+import os
 import queue
+import re
+import subprocess
 import time
 import wave
 from collections import deque
@@ -16,6 +20,24 @@ from typing import Optional
 RATE = 16000
 FRAME_MS = 30
 FRAME_SAMPLES = RATE * FRAME_MS // 1000
+
+
+def sources() -> list[tuple[str, str]]:
+    """(source name, label) of every microphone PulseAudio or PipeWire knows; empty without pactl."""
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sources"], capture_output=True, text=True, timeout=3, check=True).stdout
+        return [(s["name"], re.sub(r" (Analog|Digital) (Stereo|Mono).*$", "", s["description"]))
+                for s in json.loads(out) if not s["name"].endswith(".monitor")]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return []
+
+
+def open_source(name: str, preroll_ms: int) -> "Mic":
+    """A started Mic on one named source, whatever the system default is."""
+    os.environ["PULSE_SOURCE"] = name  # read by the ALSA "pulse" device when it connects
+    mic = Mic("pulse", preroll_ms=preroll_ms)
+    mic.start()
+    return mic
 
 
 class Mic:
@@ -39,6 +61,7 @@ class Mic:
 
     def stop(self) -> None:
         self._stream.stop()
+        self._stream.close()
 
     def poll(self) -> list[tuple[int, bool]]:
         """Drain captured frames; returns (t_ms, is_speech) per frame."""

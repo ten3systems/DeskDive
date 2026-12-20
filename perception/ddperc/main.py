@@ -15,7 +15,7 @@ from pathlib import Path
 from .events import EventBus
 from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
-from .menu import MenuConfig, RadialMenu, Timing
+from .menu import MenuConfig, RadialMenu, Settings
 from .windows import CachedLocator, detect as detect_windows
 
 TICK_S = 1 / 60
@@ -45,14 +45,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-windows", action="store_true", help="don't look up the window under each fixation")
     ap.add_argument("--gaze-hz", type=int, default=30, help="rate of `gaze` events for the overlay's gaze dot (0 = off)")
     ap.add_argument("--dwell-ms", type=int, help="time to look at the companion before the menu opens (default: the time set in the menu, else 900)")
-    ap.add_argument("--menu-timing", type=Path, default=Path.home() / ".config/ddperc/menu-timing.json", help="where the menu's Timing page saves its settings")
+    ap.add_argument("--settings", type=Path, default=Path.home() / ".config/ddperc/settings.json", help="where the menu's Settings page saves")
     ap.add_argument("--arm-threshold", type=float, default=IntentConfig.arm_threshold, help="speak-intent score that arms the mic gate")
     ap.add_argument("--verify-jaw", type=float, default=IntentConfig.verify_jaw,
                     help="jawOpen that must be reached within --verify-ms of speech before audio is released")
     ap.add_argument("--verify-ms", type=int, default=IntentConfig.verify_ms, help="0 disables the jaw check")
     ap.add_argument("--preroll-ms", type=int, default=2000, help="local audio kept before the gate opens (released with the utterance)")
     ap.add_argument("--no-audio", action="store_true")
-    ap.add_argument("--mic", default=None, help="sounddevice input device")
+    ap.add_argument("--mic", default=None, help="sounddevice input device (default: the microphone set in the menu, else the system default)")
     ap.add_argument("--utt-dir", type=Path, default=Path.home() / ".cache/ddperc/utterances")
     ap.add_argument("--hands", action="store_true", help="hand gestures (swipe, flick, thumb up/down) via MediaPipe Gesture Recognizer")
     ap.add_argument("--no-head-gestures", action="store_true", help="don't detect nod / shake")
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> None:
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ddperc"
 
     from .face import GESTURE_URL, FaceTracker, ensure_model
-    from .gestures import DEFAULT_INTENTS, HandConfig, HandGestures, HeadGestures
+    from .gestures import DEFAULT_INTENTS, AnswerGesture, HandConfig, HandGestures, HeadGestures
 
     camera: int | str = int(a.camera) if a.camera.isdigit() else a.camera
     face = FaceTracker(ensure_model(cache), camera, gesture_model=ensure_model(cache, GESTURE_URL) if a.hands else None)
@@ -95,27 +95,53 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit("mouse-x11 needs an X11 session; use --gaze head on Wayland")
         source = X11Mouse()
 
-    mic = None
-    if not a.no_audio:
-        from .audio import Mic
-
-        mic = Mic(a.mic, preroll_ms=a.preroll_ms)
-        mic.start()
+    menu_cfg = MenuConfig.load(a.menu) if a.menu else MenuConfig()
+    settings = Settings(pick_ms=menu_cfg.petal_dwell_ms, path=a.settings)
+    settings.restore()
 
     bus = EventBus(echo=a.echo)
     bus.start()
+
+    from .audio import Mic, open_source, sources
+
+    mic = None
+    if not a.no_audio:
+        if a.mic is None and settings.mic in (known := dict(sources())):
+            mic = open_source(settings.mic, a.preroll_ms)
+            bus.emit("mic", sticky="mic", source=settings.mic, label=known[settings.mic])
+        else:
+            if a.mic is None and settings.mic:
+                print(f"microphone {settings.mic} is not connected; using the system default")
+            mic = Mic(a.mic, preroll_ms=a.preroll_ms)
+            mic.start()
+            bus.emit("mic", sticky="mic", source=None, label=a.mic)
+
+    def use_mic(name: str) -> None:
+        nonlocal mic
+        if mic is None:
+            return
+        try:
+            new = open_source(name, a.preroll_ms)
+        except Exception as e:  # PortAudio raises its own types
+            print(f"microphone {name} did not open: {e}")
+            if settings.mic:
+                os.environ["PULSE_SOURCE"] = settings.mic
+            return
+        mic.stop()
+        mic = new
+        settings.mic = name
+        settings.save()
+        bus.emit("mic", sticky="mic", source=name, label=dict(sources()).get(name))
 
     gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
     activation = companion.grown_to(a.activation_px)
-    menu_cfg = MenuConfig.load(a.menu) if a.menu else MenuConfig()
-    timing = Timing(pick_ms=menu_cfg.petal_dwell_ms, path=a.menu_timing)
-    timing.restore()
     if a.dwell_ms is not None:
-        timing.open_ms = a.dwell_ms
-    dwell = DwellTarget("companion", activation, dwell_ms=timing.open_ms)
-    menu = None if a.no_menu else RadialMenu(menu_cfg, activation, (sw, sh), timing)
+        settings.open_ms = a.dwell_ms
+    dwell = DwellTarget("companion", activation, dwell_ms=settings.open_ms)
+    menu = None if a.no_menu else RadialMenu(menu_cfg, activation, (sw, sh), settings, mics=sources, on_mic=use_mic)
+    answer_g = AnswerGesture()
     last_gaze_emit = 0
     win_src = None if a.no_windows else detect_windows()
     locator = CachedLocator(win_src) if win_src else None
@@ -133,6 +159,16 @@ def main(argv: list[str] | None = None) -> None:
     last_face_emit = 0
     last_progress = 0.0
     gaze_pt = None
+
+    def on_menu(events) -> None:
+        for mev in events:
+            if mev.type in ("menu_open", "menu_close"):
+                bus.emit(mev.type, sticky="menu", **mev.fields)
+            else:
+                bus.emit(mev.type, **mev.fields)
+            if mev.type == "menu_select" and mev.fields["id"] == "dictate":
+                on_gate(gate.dictate(now))
+        dwell.dwell_ms = settings.open_ms
 
     def on_gate(ev) -> None:
         if ev is None:
@@ -162,6 +198,12 @@ def main(argv: list[str] | None = None) -> None:
                 last_face_t = f.t_ms
                 head.update(f.t_ms, f.yaw, f.pitch)
                 on_gate(gate.on_face(f))
+                if menu and menu.asking:
+                    said = answer_g.push(f.t_ms, f.yaw, f.pitch, f.present and not gate.talking_recently(f.t_ms))
+                    if said:
+                        on_menu(menu.answer(said == "nod", said))
+                else:
+                    answer_g.reset()
                 if head_g:
                     gev = head_g.push(f.t_ms, f.yaw, f.pitch, f.present, suppressed=gate.talking_recently(f.t_ms))
                     if gev:
@@ -186,7 +228,9 @@ def main(argv: list[str] | None = None) -> None:
                         "x": round(hs.x, 4), "y": round(hs.y, 4), "open": hs.open, "gesture": hs.gesture,
                         "score": round(hs.score, 3)}, "talking": gate.talking_recently(hand[0])}) + "\n")
                 gev = hand_g.push(hand[0], hand[1], suppressed=gate.talking_recently(hand[0]))
-                if gev:
+                turned = menu.scroll(1 if gev.gesture == "flick_up" else -1, now) if menu and gev and gev.gesture.startswith("flick_") else []
+                on_menu(turned)
+                if gev and not turned:
                     bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
             if mic:
                 for t, speech in mic.poll():
@@ -216,14 +260,7 @@ def main(argv: list[str] | None = None) -> None:
                         last_gaze_emit = now
                         bus.emit("gaze", x=round(s.x), y=round(s.y), valid=s.valid)
                     if menu and menu.is_open:
-                        for mev in menu.push(s):
-                            if mev.type in ("menu_open", "menu_close"):
-                                bus.emit(mev.type, sticky="menu", **mev.fields)
-                            else:
-                                bus.emit(mev.type, **mev.fields)
-                            if mev.type == "menu_select" and mev.fields["id"] == "dictate":
-                                on_gate(gate.dictate(now))
-                        dwell.dwell_ms = timing.open_ms
+                        on_menu(menu.push(s))
                         continue_dwell = False
                     else:
                         continue_dwell = True
@@ -232,8 +269,7 @@ def main(argv: list[str] | None = None) -> None:
                         if fired:
                             bus.emit("dwell", target=dwell.name)
                             if menu:
-                                mev = menu.open(now)
-                                bus.emit(mev.type, sticky="menu", **mev.fields)
+                                on_menu([menu.open(now)])
                         elif progress > 0 and abs(progress - last_progress) >= 0.1:
                             bus.emit("dwell_progress", target=dwell.name, p=round(progress, 2))
                         elif progress == 0 and last_progress >= 1.0:

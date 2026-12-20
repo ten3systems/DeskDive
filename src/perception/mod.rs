@@ -75,7 +75,12 @@ pub fn gate_microphone(
         path.display()
     );
     let handle = shared_with(path);
-    std::sync::Arc::new(GatedAudio::new(audio, handle.gate(), preroll_ms))
+    std::sync::Arc::new(GatedAudio::new(
+        audio,
+        handle.gate(),
+        handle.mic(),
+        preroll_ms,
+    ))
 }
 
 static SHARED: std::sync::OnceLock<PerceptionHandle> = std::sync::OnceLock::new();

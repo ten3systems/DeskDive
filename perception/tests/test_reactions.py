@@ -1,4 +1,7 @@
 import json
+import shutil
+import subprocess
+import json
 import math
 import threading
 import urllib.error
@@ -147,12 +150,26 @@ def test_server_labels_roundtrip(server):
     assert code == 200 and b"Reaction labels" in body
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_context_clip_spans_the_moment_with_sound(tmp_path):
+    from ddperc.reactions_cli import context_clip
+    rec = tmp_path / "rec.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=64x36:r=10:d=20", "-f", "lavfi", "-i", "sine=d=20",
+                    "-c:v", "libx264", "-c:a", "aac", str(rec)], check=True)
+    for peak, want in ((10000, 10), (2000, 7)):
+        out = context_clip(tmp_path, rec, {"id": "m001", "peak_ms": peak})
+        info = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "csv=p=0", str(out)],
+                              capture_output=True, text=True, check=True).stdout.split()
+        assert info[:2] == ["video", "audio"] and abs(float(info[2]) - want) < 0.3
+
+
 def test_server_refuses_bad_requests(server):
     d, base = server
     assert req(base + "/api/label", {"id": "nope", "verdict": "approve"})[0] == 400
     assert req(base + "/api/label", {"id": "m001", "verdict": "approve"}, {"Origin": "http://evil.example"})[0] == 403
     assert req(base + "/api/moments", headers={"Host": "evil.example"})[0] == 403
     assert req(base + "/clips/m001.mp4")[0] == 200
+    assert req(base + "/context/m001.mp4")[0] == 404  # no --recording given
     assert req(base + "/clips/..%2Fsecret.mp4")[0] == 404
     assert req(base + "/clips/../../secret.mp4")[0] == 404
     assert not (d / "labels.jsonl").exists()

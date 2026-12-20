@@ -77,6 +77,11 @@ pub fn heard_prefix(
 
 pub trait AudioBackend: Send + Sync {
     fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>>;
+    /// Capture from one named PulseAudio source instead of the system default.
+    /// Backends that can't choose a source capture from the default.
+    fn capture_16k_from(&self, _source: &str) -> BoxStream<'static, Result<Pcm, AudioError>> {
+        self.capture_16k()
+    }
     fn play_24k(&self, pcm: Pcm) -> BoxFuture<'_, Result<(), AudioError>>;
     fn play_keyed_24k(&self, _key: PlaybackKey, pcm: Pcm) -> BoxFuture<'_, Result<(), AudioError>> {
         self.play_24k(pcm)

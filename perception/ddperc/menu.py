@@ -10,7 +10,9 @@ screen centre, so a corner companion opens its menu into the screen.
 
 Each item has two separate places: its label, near the companion, which can be
 read for as long as you like, and its petal further out, which is the only part
-that picks it. The last petal opens a Timing page that changes both dwell times.
+that picks it. The last petal opens Settings: both dwell times and the microphone.
+A changed setting is kept only after a yes; no answer counts as no. The same
+question page (`ask`) is meant for questions from elsewhere later on.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .gaze import DwellTarget, GazeSample, Rect
 
@@ -46,11 +48,12 @@ class Petal:
 
 
 @dataclass
-class Timing:
-    """Dwell times the menu itself can change; saved to `path` when set."""
+class Settings:
+    """What the menu itself can change; saved to `path` when set."""
 
     open_ms: int = 900  # look at the companion this long to open the menu
     pick_ms: int = 900  # look at a petal this long to pick it
+    mic: Optional[str] = None  # PulseAudio source name; None = the system default
     path: Optional[Path] = None
 
     STEP_MS = 200
@@ -62,16 +65,19 @@ class Timing:
             saved = json.loads(self.path.read_text())
             self.open_ms, self.pick_ms = (self._clamp(int(saved[k])) for k in ("open_ms", "pick_ms"))
         except (OSError, ValueError, KeyError, TypeError):
-            pass
+            return
+        self.mic = saved.get("mic") or None
 
     def step(self, which: str, direction: int) -> None:
         setattr(self, which, self._clamp(getattr(self, which) + direction * self.STEP_MS))
+
+    def save(self) -> None:
         if self.path:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms}))
+                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic}))
             except OSError as e:
-                print(f"menu timing not saved: {e}")
+                print(f"menu settings not saved: {e}")
 
     def _clamp(self, ms: int) -> int:
         return min(max(ms, self.MIN_MS), self.MAX_MS)
@@ -86,7 +92,7 @@ class MenuConfig:
     label_w: int = 230
     label_h: int = 44
     label_gap: int = 80  # px between a label and any petal: tracker error (~12 mm) plus dwell padding
-    petal_dwell_ms: int = Timing.pick_ms
+    petal_dwell_ms: int = Settings.pick_ms
     look_away_ms: int = 700
     timeout_ms: int = 15000
 
@@ -167,50 +173,97 @@ def layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], items: Option
 
 @dataclass
 class MenuEvent:
-    type: str  # menu_open | menu_hover | menu_select | menu_close
+    type: str  # menu_open | menu_hover | menu_select | menu_close | menu_answer
     fields: dict
 
 
 class RadialMenu:
-    TIMING = MenuItem("timing", "Timing")
-    BACK = MenuItem("back", "Back")
+    SETTINGS, TIMING, MIC, MORE, BACK = (MenuItem(i, l) for i, l in (
+        ("settings", "Settings"), ("timing", "Timing"), ("mic", "Microphone"), ("more", "More"), ("back", "Back")))
+    YES, NO = MenuItem("yes", "Yes (nod)"), MenuItem("no", "No (shake)")
     STEPS = {"open_slower": ("open_ms", 1), "open_faster": ("open_ms", -1), "pick_slower": ("pick_ms", 1), "pick_faster": ("pick_ms", -1)}
+    MICS_SHOWN = 4
 
-    def __init__(self, cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], timing: Optional[Timing] = None):
+    def __init__(self, cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], settings: Optional[Settings] = None,
+                 mics: Callable[[], list[tuple[str, str]]] = list, on_mic: Callable[[str], None] = lambda name: None):
+        """`mics` lists (source name, label); `on_mic` switches to one after a yes."""
         self.cfg, self.anchor, self.screen = cfg, anchor, screen
-        self.timing = timing or Timing(pick_ms=cfg.petal_dwell_ms)
+        self.settings = settings or Settings(pick_ms=cfg.petal_dwell_ms)
+        self._list_mics, self._on_mic = mics, on_mic
+        self._mics: list[tuple[str, str]] = []
+        self._first_mic = 0
         self.page = "main"
         self.petals: list[Petal] = []
-        self._active_ms = 0  # opened, or last used a Timing item
+        self._kept = (self.settings.open_ms, self.settings.pick_ms)  # times to go back to without a yes
+        self._question: Optional[tuple[str, str, Callable[[bool], None]]] = None  # id, text, what to do with the answer
+        self._active_ms = 0  # opened, or last used a Settings item
         self._away_since: Optional[int] = None
         self._hover: dict[str, float] = {}
+        self._came_from: Optional[Rect] = None  # petal that led to this page; looking there is not looking away
 
     @property
     def is_open(self) -> bool:
         return bool(self.petals)
 
+    @property
+    def asking(self) -> bool:
+        return self.is_open and self.page == "question"
+
     def _items(self) -> list[MenuItem]:
         if self.page == "main":
-            return [*self.cfg.items, self.TIMING]
-        o, p = self.timing.open_ms / 1000, self.timing.pick_ms / 1000
+            return [*self.cfg.items, self.SETTINGS]
+        if self.page == "settings":
+            return [self.TIMING, self.MIC, self.BACK]
+        if self.page == "question":
+            return [self.YES, self.NO]
+        if self.page == "mic":
+            shown = self._mics[self._first_mic:self._first_mic + self.MICS_SHOWN]
+            items = [MenuItem(f"mic:{name}", label + (" (in use)" if name == self.settings.mic else "")) for name, label in shown]
+            return [*items, *([self.MORE] if len(self._mics) > self.MICS_SHOWN else []), self.BACK]
+        o, p = self.settings.open_ms / 1000, self.settings.pick_ms / 1000
         return [MenuItem("open_slower", f"Open slower ({o:.1f} s)"), MenuItem("open_faster", f"Open faster ({o:.1f} s)"),
                 MenuItem("pick_slower", f"Pick slower ({p:.1f} s)"), MenuItem("pick_faster", f"Pick faster ({p:.1f} s)"), self.BACK]
 
     def open(self, t_ms: int) -> MenuEvent:
         return self._show("main", t_ms)
 
+    def ask(self, qid: str, text: str, then: Callable[[bool], None], t_ms: int, picked: Optional[Petal] = None) -> MenuEvent:
+        """Put a yes/no question up. `then` gets True only for a yes; no and no answer are both False."""
+        self._question = (qid, text, then)
+        return self._show("question", t_ms, picked)
+
+    def answer(self, yes: bool, by: str) -> list[MenuEvent]:
+        """Answer the open question; `by` is nod, shake, gaze or timeout."""
+        if not self.asking or self._question is None:
+            return []
+        (qid, _, then), self._question = self._question, None
+        then(yes)
+        return [MenuEvent("menu_answer", {"id": qid, "yes": yes, "by": by}), self.close("answered")]
+
+    def scroll(self, direction: int, t_ms: int) -> list[MenuEvent]:
+        """Flick through a long microphone list; empty when there is nothing to scroll."""
+        if not self.is_open or self.page != "mic" or len(self._mics) <= self.MICS_SHOWN:
+            return []
+        first = min(max(self._first_mic + direction * self.MICS_SHOWN, 0), (len(self._mics) - 1) // self.MICS_SHOWN * self.MICS_SHOWN)
+        if first == self._first_mic:
+            return []
+        self._first_mic = first
+        return [self._show("mic", t_ms)]
+
     def _show(self, page: str, t_ms: int, picked: Optional[Petal] = None) -> MenuEvent:
         self.page = page
         self.petals = [
-            Petal(item, rect, DwellTarget(f"petal:{item.id}", rect, dwell_ms=self.timing.pick_ms, pad=16), label_rect)
+            Petal(item, rect, DwellTarget(f"petal:{item.id}", rect, dwell_ms=self.settings.pick_ms, pad=16), label_rect)
             for item, rect, label_rect in layout(self.cfg, self.anchor, self.screen, self._items())
         ]
         if picked:  # still being looked at: whatever is there now must be left before it can be picked
             for p in self.petals:
                 p.target._fired = _gap(p.rect, picked.rect) < 2 * p.target.pad
         self._active_ms, self._away_since, self._hover = t_ms, None, {}
+        self._came_from = picked.rect if picked else None
         return MenuEvent("menu_open", {
             "page": page,
+            "title": self._question[1] if page == "question" and self._question else None,
             "anchor": [self.anchor.x, self.anchor.y, self.anchor.w, self.anchor.h],
             "petals": [{"id": p.item.id, "label": p.item.label, "rect": [p.rect.x, p.rect.y, p.rect.w, p.rect.h],
                         "label_rect": [p.label_rect.x, p.label_rect.y, p.label_rect.w, p.label_rect.h]} for p in self.petals],
@@ -220,25 +273,60 @@ class RadialMenu:
         self.petals = []
         return MenuEvent("menu_close", {"reason": reason})
 
+    def _leave_timing(self, t_ms: int, picked: Optional[Petal] = None) -> Optional[MenuEvent]:
+        """Changed times apply while you try them, and stay only after a yes. None if nothing changed."""
+        s = self.settings
+        if (s.open_ms, s.pick_ms) == self._kept:
+            return None
+
+        def then(yes: bool) -> None:
+            if yes:
+                s.save()
+                self._kept = (s.open_ms, s.pick_ms)
+            else:
+                s.open_ms, s.pick_ms = self._kept
+        return self.ask("timing", f"Keep opening at {s.open_ms / 1000:.1f} s and picking at {s.pick_ms / 1000:.1f} s?", then, t_ms, picked)
+
+    def _leave(self, reason: str, t_ms: int) -> list[MenuEvent]:
+        if self.page == "question":
+            return self.answer(False, "timeout")
+        ask = self._leave_timing(t_ms) if self.page == "timing" else None
+        return [ask or self.close(reason)]
+
     def _picked(self, p: Petal, t_ms: int) -> list[MenuEvent]:
-        if self.page == "main" and p.item is self.TIMING:
+        i = p.item.id
+        if self.page == "question":
+            return self.answer(p.item is self.YES, "gaze")
+        if self.page == "main" and p.item is self.SETTINGS:
+            return [self._show("settings", t_ms, p)]
+        if self.page == "main":
+            fields = {"id": i, "label": p.item.label}
+            if p.item.command:
+                fields["command"] = p.item.command
+            return [MenuEvent("menu_select", fields), self.close("selected")]
+        if self.page == "settings" and i != "back":
+            if i == "mic":
+                self._mics, self._first_mic = self._list_mics(), 0
+            return [self._show(i, t_ms, p)]
+        if self.page == "timing" and i != "back":
+            self.settings.step(*self.STEPS[i])
             return [self._show("timing", t_ms, p)]
-        if self.page == "timing":
-            if p.item is self.BACK:
-                return [self._show("main", t_ms, p)]
-            self.timing.step(*self.STEPS[p.item.id])
-            return [self._show("timing", t_ms, p)]
-        fields = {"id": p.item.id, "label": p.item.label}
-        if p.item.command:
-            fields["command"] = p.item.command
-        return [MenuEvent("menu_select", fields), self.close("selected")]
+        if i == "more":
+            self._first_mic = (self._first_mic + self.MICS_SHOWN) % (-(-len(self._mics) // self.MICS_SHOWN) * self.MICS_SHOWN)
+            return [self._show("mic", t_ms, p)]
+        if i.startswith("mic:"):
+            name = i[4:]
+            label = next(text for n, text in self._mics if n == name)
+            return [self.ask("mic", f"Use {label} as the microphone?", lambda yes: self._on_mic(name) if yes else None, t_ms, p)]
+        ask = self._leave_timing(t_ms, p) if self.page == "timing" else None
+        return [ask or self._show("main" if self.page == "settings" else "settings", t_ms, p)]
 
     def push(self, s: GazeSample) -> list[MenuEvent]:
         if not self.is_open:
             return []
         out: list[MenuEvent] = []
         if s.t_ms - self._active_ms > self.cfg.timeout_ms:
-            return [self.close("timeout")]
+            return self._leave("timeout", s.t_ms)
         for p in self.petals:
             waiting = p.target._fired
             progress, fired = p.target.push(s)
@@ -250,12 +338,13 @@ class RadialMenu:
             if (progress > 0 and abs(progress - last) >= 0.1) or (progress == 0 and last > 0):
                 self._hover[p.item.id] = progress
                 out.append(MenuEvent("menu_hover", {"id": p.item.id, "p": round(progress, 2)}))
-        if s.valid:
-            near = self.anchor.contains(s.x, s.y, 40) or any(r.contains(s.x, s.y, 40) for p in self.petals for r in (p.rect, p.label_rect))
+        if s.valid and self.page != "question":  # a question can be nodded at from anywhere
+            near = self.anchor.contains(s.x, s.y, 40) or any(r.contains(s.x, s.y, 40) for p in self.petals for r in (p.rect, p.label_rect)) \
+                or (self._came_from is not None and self._came_from.contains(s.x, s.y, 40))
             if near:
                 self._away_since = None
             elif self._away_since is None:
                 self._away_since = s.t_ms
             elif s.t_ms - self._away_since >= self.cfg.look_away_ms:
-                return out + [self.close("look_away")]
+                return out + self._leave("look_away", s.t_ms)
         return out

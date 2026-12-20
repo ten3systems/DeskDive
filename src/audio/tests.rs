@@ -78,6 +78,25 @@ mod linux {
         assert_eq!(frames[1], [-1, 1]);
     }
 
+    #[tokio::test]
+    async fn capture_from_a_named_source_asks_pulse_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = program(
+            &dir,
+            "recorder",
+            r#"printf '%s|%s' "$*" "$PULSE_SOURCE" > arguments; head -c 640 /dev/zero"#,
+        );
+        let audio = LinuxAudio::with_programs(record, "/unused");
+        let frames = timeout(LIMIT, audio.capture_16k_from("yeti").collect::<Vec<_>>())
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("arguments")).unwrap(),
+            "-f S16_LE -r 16000 -c 1 -t raw -D pulse|yeti"
+        );
+    }
+
     async fn wait_until(mut ready: impl FnMut() -> bool) {
         timeout(LIMIT, async {
             while !ready() {

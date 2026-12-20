@@ -109,6 +109,12 @@ pub enum PerceptionEvent {
         #[serde(default)]
         reason: String,
     },
+    /// The microphone ddperc listens to (None = the system default).
+    Mic {
+        t: i64,
+        #[serde(default)]
+        source: Option<String>,
+    },
     /// Live expression state, relative to the user's own resting face.
     /// Context only: nothing acts on it.
     Expression {

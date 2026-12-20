@@ -21,6 +21,7 @@ class OverlayState:
     zone: Optional[tuple[int, int, int, int]] = None
     gate: str = "closed"
     dwell: float = 0.0
+    title: Optional[str] = None  # the question on a yes/no page
     petals: list[dict] = field(default_factory=list)  # {id,label,rect,label_rect,p}
     gaze: Optional[tuple[int, int, bool]] = None
     show_gaze: bool = False
@@ -42,6 +43,7 @@ class OverlayState:
             self.dwell = 1.0
         elif t == "menu_open":
             self.petals = [dict(p, p=0.0) for p in ev.get("petals", [])]
+            self.title = ev.get("title")
             self.flash = None
         elif t == "menu_hover":
             for p in self.petals:
@@ -50,7 +52,7 @@ class OverlayState:
         elif t == "menu_select":
             self.flash = ev.get("label")
         elif t == "menu_close":
-            self.petals, self.dwell = [], 0.0
+            self.petals, self.title, self.dwell = [], None, 0.0
         elif t == "gaze":
             if not self.show_gaze:
                 return False
@@ -139,12 +141,36 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.move_to(lx + lw / 2 - ext.width / 2 - ext.x_bearing, ly + lh / 2 - ext.height / 2 - ext.y_bearing)
         ctx.show_text(label)
 
+    if st.title and st.petals:
+        ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(26)
+        tx, ty, tw, th = title_rect(st, ctx.text_extents(st.title).width)
+        _rounded(ctx, tx, ty, tw, th, 16)
+        ctx.set_source_rgba(0.08, 0.09, 0.11, 0.96)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(1, 1, 1, 0.5)
+        ctx.set_line_width(2)
+        ctx.stroke()
+        ctx.set_source_rgba(1, 1, 1, 0.98)
+        ctx.move_to(tx + 28, ty + th / 2 + 9)
+        ctx.show_text(st.title)
+
     if st.show_gaze and st.gaze:
         gx, gy, ok = st.gaze
         ctx.set_source_rgba(0.3, 1, 0.4, 0.55) if ok else ctx.set_source_rgba(1, 0.3, 0.3, 0.35)
         ctx.arc(gx, gy, 10, 0, 2 * math.pi)
         ctx.fill()
     ctx.restore()
+
+
+def title_rect(st: OverlayState, text_w: float) -> tuple[float, float, float, float]:
+    """The question sits clear of the petals, towards the middle of the screen."""
+    top = min(p["rect"][1] for p in st.petals)
+    bottom = max(p["rect"][1] + p["rect"][3] for p in st.petals)
+    w, h = text_w + 56, 64
+    x = min(max(min(p["rect"][0] for p in st.petals), 20), st.screen[0] - w - 20)
+    y = top - h - 24 if top - h - 24 >= 10 else bottom + 24
+    return x, y, w, h
 
 
 def damage_rect(st: OverlayState) -> Optional[tuple[int, int, int, int]]:
