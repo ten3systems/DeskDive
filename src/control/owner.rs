@@ -960,7 +960,11 @@ impl Owner {
                 let result = result.map(|pin| {
                     self.pending.as_mut().expect("active proposal").pin = Some(pin);
                 });
-                if let Err(error) = &result {
+                // A target the model named but the screen doesn't have is the model's
+                // mistake: it gets the error back to try again, rather than pausing.
+                if let Err(error) = &result
+                    && !matches!(error, ControlError::Model(ModelError::Protocol(_)))
+                {
                     self.pause_with_error(error).await;
                 }
                 // A tool has one response, delivered after review. Retain only
