@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> None:
 
     def emit_companion() -> None:
         bus.emit("companion", sticky="companion", sprite=[companion.x, companion.y, companion.w, companion.h],
-                 zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh], hints=settings.hints)
+                 zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh], hints=settings.hints, theme=settings.theme)
 
     def on_client(msg: dict) -> None:
         """The overlay says the dot is being dragged (`done` false) or was dropped; DeskDive
@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> None:
             settings.save()
             emit_companion()
 
-    hints_shown = [settings.hints]
+    hints_shown = [(settings.hints, settings.theme)]
     dragging = 0  # when the dot was last reported moving; looking at it then must not open the menu
     emit_companion()
     flog = a.feature_log.open("a") if a.feature_log else None
@@ -257,8 +257,8 @@ def main(argv: list[str] | None = None) -> None:
                 if reader.on:
                     reading(True, mev.fields["by"], offered_in)
         dwell.dwell_ms = settings.open_ms
-        if settings.hints != hints_shown[0]:
-            hints_shown[0] = settings.hints
+        if (settings.hints, settings.theme) != hints_shown[0]:
+            hints_shown[0] = (settings.hints, settings.theme)
             emit_companion()
 
     offered_in = ""  # id of the window reading mode was last offered for

@@ -13,6 +13,15 @@ GATE_RGB = {
     "hold": (0.2, 0.65, 0.3),
 }
 
+# Menu colours, switched live from Settings > Theme. Every box has a bright edge so it
+# stands out on dark-mode windows as well as light ones.
+THEMES = {
+    "Night": {"bg": (0.08, 0.09, 0.11), "fg": (1, 1, 1), "edge": (1, 1, 1), "pick": (0.25, 0.85, 0.35), "glow": (0.55, 0.85, 1.0)},
+    "High contrast": {"bg": (0, 0, 0), "fg": (1, 0.95, 0.2), "edge": (1, 0.95, 0.2), "pick": (0.2, 0.9, 1.0), "glow": (1, 0.95, 0.2)},
+    "Ocean": {"bg": (0.03, 0.12, 0.2), "fg": (1, 1, 1), "edge": (0.4, 0.85, 1.0), "pick": (0.3, 0.95, 0.7), "glow": (0.5, 0.9, 1.0)},
+    "Day": {"bg": (0.97, 0.97, 0.95), "fg": (0.05, 0.05, 0.08), "edge": (0.05, 0.05, 0.08), "pick": (0.1, 0.6, 0.25), "glow": (0.1, 0.4, 1.0)},
+}
+
 
 @dataclass
 class OverlayState:
@@ -20,6 +29,7 @@ class OverlayState:
     sprite: Optional[tuple[int, int, int, int]] = None
     zone: Optional[tuple[int, int, int, int]] = None
     gate: str = "closed"
+    theme: str = "Night"
     asleep: bool = False
     calib: Optional[dict] = None  # a recalibration on screen: phase, text, maybe a dot
     dwell: float = 0.0
@@ -70,6 +80,7 @@ class OverlayState:
                 self.sprite, self.zone = tuple(ev["sprite"]), tuple(ev["zone"])
             self.screen = tuple(ev.get("screen", self.screen))
             self.hints = bool(ev.get("hints", True))
+            self.theme = ev.get("theme") if ev.get("theme") in THEMES else "Night"
         elif t == "gate":
             self.gate = ev.get("state", "closed")
         elif t == "calibration":
@@ -227,34 +238,47 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.arc(cx, cy, r + 9, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, st.dwell))
             ctx.stroke()
 
+    th = THEMES.get(st.theme, THEMES["Night"])
+    if st.glow and st.glow.x is not None and st.glow.alpha > 0.01:  # under the menu, so it never changes how it looks
+        g, a = st.glow, st.glow.alpha
+        soft = cairo.RadialGradient(g.x, g.y, 0, g.x, g.y, g.RADIUS)
+        for at, strength in ((0.0, 0.42), (0.25, 0.33), (0.5, 0.15), (0.75, 0.04), (1.0, 0.0)):  # close to a gaussian
+            soft.add_color_stop_rgba(at, *th["glow"], strength * a)
+        ctx.set_source(soft)
+        ctx.arc(g.x, g.y, g.RADIUS, 0, 2 * math.pi)
+        ctx.fill()
+
     for p in st.petals:
         # the petal is the only part that picks; its label sits apart so reading it picks nothing
         x, y, w, h = p["rect"]
         px, py, pr = x + w / 2, y + h / 2, min(w, h) / 2 * 0.62
         lx, ly, lw, lh = p.get("label_rect") or (x, y + h, w, 44)
         prog = min(1.0, float(p.get("p", 0)))
-        ctx.set_source_rgba(1, 1, 1, 0.3)
+        ctx.set_source_rgba(*th["edge"], 0.45)
         ctx.set_line_width(2)
         ctx.move_to(lx + lw / 2, ly + lh / 2)
         ctx.line_to(px, py)
         ctx.stroke()
-        ctx.set_source_rgba(0.08, 0.09, 0.11, 0.92)
+        ctx.set_source_rgba(*th["bg"], 0.92)
         ctx.arc(px, py, pr, 0, 2 * math.pi)
         ctx.fill_preserve()
-        ctx.set_source_rgba(1, 1, 1, 0.45)
+        ctx.set_source_rgba(*th["edge"], 0.8)
         ctx.stroke()
         if prog > 0:
-            ctx.set_source_rgba(0.25, 0.85, 0.35, 0.9)
+            ctx.set_source_rgba(*th["pick"], 0.9)
             ctx.set_line_width(9)
             ctx.arc(px, py, pr - 6, -math.pi / 2, -math.pi / 2 + 2 * math.pi * prog)
             ctx.stroke()
-        ctx.set_source_rgba(1, 1, 1, 0.9)
+        ctx.set_source_rgba(*th["fg"], 0.9)
         ctx.arc(px, py, 7, 0, 2 * math.pi)
         ctx.fill()
         _rounded(ctx, lx, ly, lw, lh, 12)
-        ctx.set_source_rgba(*((0.12, 0.42, 0.18) if prog > 0 else (0.08, 0.09, 0.11)), 0.95)
-        ctx.fill()
-        ctx.set_source_rgba(1, 1, 1, 0.95)
+        ctx.set_source_rgba(*th["bg"], 0.97)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(*(th["pick"] if prog > 0 else th["edge"]), 0.95)
+        ctx.set_line_width(4 if prog > 0 else 2.5)
+        ctx.stroke()
+        ctx.set_source_rgba(*th["fg"], 1)
         ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(22)
         label = p.get("label", p.get("id", ""))
@@ -270,28 +294,19 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.set_font_size(26)
         tx, ty, tw, th = title_rect(st, ctx.text_extents(st.title).width)
         _rounded(ctx, tx, ty, tw, th, 16)
-        ctx.set_source_rgba(0.08, 0.09, 0.11, 0.96)
+        ctx.set_source_rgba(*th["bg"], 0.97)
         ctx.fill_preserve()
-        ctx.set_source_rgba(1, 1, 1, 0.5)
-        ctx.set_line_width(2)
+        ctx.set_source_rgba(*th["edge"], 0.95)
+        ctx.set_line_width(2.5)
         ctx.stroke()
-        ctx.set_source_rgba(1, 1, 1, 0.98)
+        ctx.set_source_rgba(*th["fg"], 1)
         ctx.move_to(tx + 28, ty + th / 2 + 9)
         ctx.show_text(st.title)
 
     if st.petals and st.hint:
-        _text_box(ctx, st.hint, hint_place(st), st.screen)
+        _text_box(ctx, st.hint, hint_place(st), st.screen, th)
     elif st.sprite and not st.petals and (st.note or (st.hints and 0.15 < st.dwell < 1.0)):
-        _text_box(ctx, st.note or ("Keep looking to wake me" if st.asleep else "Keep looking to open the menu"), note_place(st), st.screen)
-
-    if st.glow and st.glow.x is not None and st.glow.alpha > 0.01:
-        g, a = st.glow, st.glow.alpha
-        soft = cairo.RadialGradient(g.x, g.y, 0, g.x, g.y, g.RADIUS)
-        for at, strength in ((0.0, 0.42), (0.25, 0.33), (0.5, 0.15), (0.75, 0.04), (1.0, 0.0)):  # close to a gaussian
-            soft.add_color_stop_rgba(at, 0.55, 0.85, 1.0, strength * a)
-        ctx.set_source(soft)
-        ctx.arc(g.x, g.y, g.RADIUS, 0, 2 * math.pi)
-        ctx.fill()
+        _text_box(ctx, st.note or ("Keep looking to wake me" if st.asleep else "Keep looking to open the menu"), note_place(st), st.screen, th)
 
     if st.calib:
         c = st.calib
@@ -320,7 +335,7 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
     ctx.restore()
 
 
-def _text_box(ctx, text: str, place: tuple[float, float, bool], screen: tuple[int, int]) -> None:
+def _text_box(ctx, text: str, place: tuple[float, float, bool], screen: tuple[int, int], th: Optional[dict] = None) -> None:
     """One quiet line. `place` is the right edge and the top, or the bottom if the last value is true."""
     ctx.set_font_size(20)
     ext = ctx.text_extents(text)
@@ -328,10 +343,14 @@ def _text_box(ctx, text: str, place: tuple[float, float, bool], screen: tuple[in
     right, y, above = place
     x = min(max(right - w, 12), screen[0] - w - 12)
     y = min(max(y - h if above else y, 8), screen[1] - h - 8)
+    th = th or THEMES["Night"]
     _rounded(ctx, x, y, w, h, 12)
-    ctx.set_source_rgba(0.08, 0.09, 0.11, 0.85)
-    ctx.fill()
-    ctx.set_source_rgba(1, 1, 1, 0.85)
+    ctx.set_source_rgba(*th["bg"], 0.95)
+    ctx.fill_preserve()
+    ctx.set_source_rgba(*th["edge"], 0.9)
+    ctx.set_line_width(2)
+    ctx.stroke()
+    ctx.set_source_rgba(*th["fg"], 1)
     ctx.move_to(x + 18 - ext.x_bearing, y + h / 2 + 7)
     ctx.show_text(text)
 

@@ -61,6 +61,7 @@ class Settings:
     dot: Optional[tuple[int, int]] = None  # top-left of the companion dot once dragged; None = the default corner
     focus: list[str] = field(default_factory=lambda: ["wink", "click"])  # focus triggers switched on, see focus.py
     hints: bool = True  # say on screen what you can do, and what a gesture just did
+    theme: str = "Night"  # menu colours, see overlay_draw.THEMES
     path: Optional[Path] = None
 
     STEP_MS = 200
@@ -77,6 +78,7 @@ class Settings:
         if isinstance(saved.get("focus"), list):
             self.focus = [f for f in TRIGGERS if f in saved["focus"]]
         self.hints = bool(saved.get("hints", True))
+        self.theme = str(saved.get("theme", "Night"))
         try:
             x, y = saved["dot"]
             self.dot = (int(x), int(y))
@@ -91,7 +93,7 @@ class Settings:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic, "dot": self.dot,
-                                                 "focus": self.focus, "hints": self.hints}))
+                                                 "focus": self.focus, "hints": self.hints, "theme": self.theme}))
             except OSError as e:
                 print(f"menu settings not saved: {e}")
 
@@ -239,6 +241,7 @@ class RadialMenu:
         if self.page == "settings":
             return [self.TIMING, self.MIC, *([self.FOCUS] if self.triggers else []),
                     MenuItem("hints", f"Hints: {'on' if self.settings.hints else 'off'}"),
+                    MenuItem("theme", f"Theme: {self.settings.theme}"),
                     *([MenuItem("recalibrate", "Recalibrate eye tracker")] if self.can_recalibrate else []), self.BACK]
         if self.page == "focus":
             return [*(MenuItem(f"focus:{f}", f"{TRIGGERS[f]}: {'on' if f in self.settings.focus else 'off'}") for f in self.triggers), self.BACK]
@@ -354,6 +357,12 @@ class RadialMenu:
             return [MenuEvent("menu_select", fields), self.close("selected")]
         if i == "hints":
             self.settings.hints = not self.settings.hints
+            self.settings.save()
+            return [self._show("settings", t_ms, p)]
+        if i == "theme":
+            from .overlay_draw import THEMES
+            names = list(THEMES)
+            self.settings.theme = names[(names.index(self.settings.theme) + 1) % len(names) if self.settings.theme in names else 0]
             self.settings.save()
             return [self._show("settings", t_ms, p)]
         if i == "recalibrate":

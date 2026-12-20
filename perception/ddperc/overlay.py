@@ -195,6 +195,9 @@ def main(argv: list[str] | None = None) -> None:
         old, t = g.area(), time.monotonic()
         g.step(t - ticking[0])
         ticking[0] = t
+        if st.petals:  # the whole menu, so the glow never redraws half a line
+            area.queue_draw()
+            return True
         for r in (old, g.area()):
             if r:
                 area.queue_draw_area(*r)
