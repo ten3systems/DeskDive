@@ -117,48 +117,61 @@ class X11Mouse:
         return GazeSample(t_ms, float(p.root_x), float(p.root_y))
 
 
-class TalonGaze:
-    """Tobii gaze relayed by Talon (which ships its own Linux Tobii driver).
+class UdpGaze:
+    """Gaze relayed over local UDP by a separate tracker process.
 
-    The Talon user script in perception/talon/ddperc_gaze.py sends one UDP
-    datagram per gaze frame to 127.0.0.1:<port>: {"x": 0..1, "y": 0..1, "t": ...}
-    in normalised screen coordinates. We keep only the newest sample.
+    Each datagram is JSON {"x": 0..1, "y": 0..1, "valid"?: bool} in normalised
+    screen coordinates; we keep only the newest. Used by both relays:
+      - talon:     perception/talon/ddperc_gaze.py (Talon sends (0,0) when it
+                   has no gaze, so that exact point is treated as no sample)
+      - tobiifree: perception/bridges/tobiifree (GPL-3.0, own process), which
+                   sends explicit valid=false when no eye is found
     """
 
-    name = "talon"
-
-    def __init__(self, screen_w: int, screen_h: int, port: int = 47811):
+    def __init__(self, screen_w: int, screen_h: int, port: int = 47811, name: str = "udp", zero_is_invalid: bool = False):
         import json
         import socket
         import threading
+        import time
 
+        self.name = name
         self.w, self.h = screen_w, screen_h
-        self._latest: Optional[tuple[int, float, float]] = None
+        self._latest: Optional[tuple[int, float, float, bool]] = None
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("127.0.0.1", port))
-        self._json = json
 
         def rx() -> None:
-            import time
-
             while True:
                 try:
                     data, _ = self._sock.recvfrom(512)
-                    m = self._json.loads(data)
-                    if float(m["x"]) == 0.0 and float(m["y"]) == 0.0:
-                        continue  # no-gaze sentinel from Talon, never a real top-left look
-                    self._latest = (int(time.monotonic() * 1000), float(m["x"]), float(m["y"]))
-                except (OSError, ValueError, KeyError):
+                    m = json.loads(data)
+                    valid = bool(m.get("valid", True))
+                    x, y = float(m.get("x", -1)), float(m.get("y", -1))
+                    if zero_is_invalid and x == 0.0 and y == 0.0:
+                        continue  # Talon's no-gaze sentinel, never a real top-left look
+                    self._latest = (int(time.monotonic() * 1000), x, y, valid)
+                except (OSError, ValueError, TypeError):
                     if self._sock.fileno() < 0:
                         return
 
-        threading.Thread(target=rx, name="ddperc-talon", daemon=True).start()
+        threading.Thread(target=rx, name=f"ddperc-{name}", daemon=True).start()
 
     def sample(self, t_ms: int) -> Optional[GazeSample]:
         if not self._latest:
             return None
-        ts, nx, ny = self._latest
+        ts, nx, ny, valid = self._latest
+        if not valid:
+            return GazeSample(ts, 0.0, 0.0, valid=False)
+        nx, ny = min(max(nx, 0.0), 1.0), min(max(ny, 0.0), 1.0)
         return GazeSample(ts, nx * (self.w - 1), ny * (self.h - 1), valid=t_ms - ts < 150)
+
+
+def TalonGaze(screen_w: int, screen_h: int, port: int = 47811) -> UdpGaze:
+    return UdpGaze(screen_w, screen_h, port, name="talon", zero_is_invalid=True)
+
+
+def TobiifreeGaze(screen_w: int, screen_h: int, port: int = 47811) -> UdpGaze:
+    return UdpGaze(screen_w, screen_h, port, name="tobiifree")
 
 
 def x11_available() -> bool:

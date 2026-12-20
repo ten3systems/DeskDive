@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from .events import EventBus
-from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, Smoother, TalonGaze, X11Mouse, x11_available
+from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 
 TICK_S = 1 / 60
@@ -29,9 +29,9 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="ddperc")
     ap.add_argument("--camera", default="0", help="index or device path")
     ap.add_argument("--screen", default="1920x1080", help="WxH of the gaze coordinate space")
-    ap.add_argument("--gaze", choices=["head", "talon", "mouse-x11", "none"], default="head")
+    ap.add_argument("--gaze", choices=["head", "tobiifree", "talon", "mouse-x11", "none"], default="head")
     ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: bottom-right 96px)")
-    ap.add_argument("--talon-port", type=int, default=47811, help="UDP port the Talon gaze script sends to")
+    ap.add_argument("--gaze-port", "--talon-port", dest="talon_port", type=int, default=47811, help="UDP port the tobiifree bridge or Talon script sends to")
     ap.add_argument("--dwell-ms", type=int, default=400)
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--mic", default=None, help="sounddevice input device")
@@ -55,6 +55,8 @@ def main(argv: list[str] | None = None) -> None:
     source = None
     if a.gaze == "head":
         source = head
+    elif a.gaze == "tobiifree":
+        source = TobiifreeGaze(sw, sh, a.talon_port)
     elif a.gaze == "talon":
         source = TalonGaze(sw, sh, a.talon_port)
     elif a.gaze == "mouse-x11":

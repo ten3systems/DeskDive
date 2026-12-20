@@ -29,7 +29,7 @@ socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/deskdive-perception.sock
 ```
 
 Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X11 only),
-`--gaze talon` (Tobii via Talon, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
+`--gaze tobiifree` / `--gaze talon` (Tobii, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
 `--feature-log feats.jsonl` (per-frame blendshapes and VAD frames for tuning the gate offline).
 
 Replay a feature log through the gate with different thresholds, no camera or mic needed:
@@ -69,6 +69,11 @@ still written (`"truncated": true` on its event).
 | `dwell_progress`, `dwell`, `dwell_cancel` | `target`, `p` |
 
 ## Tobii 4C
+
+**Via tobiifree (preferred, no Talon).** `bridges/tobiifree/` is a small GPL-3.0 relay
+around the tobiifree SDK, run as its own process. It sets the display area on every
+start and streams normalised gaze over UDP: `npx tsx bridges/tobiifree/ddperc-tobiifree.ts --stats`,
+then `ddperc --gaze tobiifree --preview`. See its README for `--area` and `--flip-y`.
 
 `scripts/tobii-check.sh` checks USB enumeration, kernel messages, udev rules, any
 Tobii engine, and Talon. The 4C's IR lights stay off until something subscribes to
