@@ -279,6 +279,9 @@ class Rect:
         cx, cy = self.x + self.w // 2, self.y + self.h // 2
         return Rect(cx - w // 2, cy - h // 2, w, h)
 
+    def kept_inside(self, screen_w: int, screen_h: int) -> "Rect":
+        return Rect(min(max(self.x, 0), screen_w - self.w), min(max(self.y, 0), screen_h - self.h), self.w, self.h)
+
     def contains(self, px: float, py: float, pad: int = 0) -> bool:
         return self.x - pad <= px < self.x + self.w + pad and self.y - pad <= py < self.y + self.h + pad
 
@@ -311,6 +314,12 @@ class DwellTarget:
     def _reset(self) -> None:
         self._enter_ms = self._last_in_ms = self._out_since_ms = None
         self._fired = False
+
+    def move_to(self, rect: Rect) -> None:
+        """Change places. Gaze must leave the new place once before it can fire there."""
+        self.rect = rect
+        self._reset()
+        self._fired = True
 
     def push(self, s: GazeSample) -> tuple[float, bool]:
         """Returns (progress 0..1, fired_now)."""

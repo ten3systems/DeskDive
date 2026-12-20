@@ -601,3 +601,72 @@ def test_dictate_off_camera_podcast_then_face_returns_keeps_waiting():
             evs.append((t, ev.state, ev.reason))
     closes = [(t, r) for t, s, r in evs if s == Gate.CLOSED]
     assert closes and closes[0][1] == "dictate_timeout" and 5000 <= closes[0][0] <= 5200, evs
+
+
+def test_menu_is_usable_wherever_the_dot_is_dragged():
+    from ddperc.menu import MenuConfig, RadialMenu, _gap
+    for screen in ((5120, 1440), (2560, 1440)):
+        for fx in (0, 0.25, 0.5, 0.75, 1):
+            for fy in (0, 0.5, 1):
+                dot = Rect(int(fx * (screen[0] - 96)), int(fy * (screen[1] - 96)), 96, 96)
+                m = RadialMenu(MenuConfig(), Rect(0, 0, 240, 240), screen)
+                m.move_to(dot.grown_to(240))
+                for page in ("main", "settings", "timing", "question"):
+                    m._show(page, 0)
+                    at = (screen, dot, page)
+                    rects = [r for p in m.petals for r in (p.rect, p.label_rect)]
+                    assert all(r == r.kept_inside(*screen) for r in rects), at
+                    assert all(_gap(a, b) >= 0 for i, a in enumerate(rects) for b in rects[i + 1:]), at
+                    assert all(_gap(p.rect, dot) >= 40 for p in m.petals), at
+                    assert min(_gap(a.label_rect, b.rect) for a in m.petals for b in m.petals) >= 60, at
+
+
+def test_dropped_dot_needs_a_look_away_before_it_opens_the_menu():
+    t = DwellTarget("companion", Rect(0, 0, 240, 240), dwell_ms=400)
+    t.move_to(Rect(1000, 500, 240, 240))
+    assert not any(t.push(GazeSample(ms, 1100, 600))[1] for ms in range(0, 2000, 20))
+    for ms in range(2000, 2500, 20):
+        t.push(GazeSample(ms, 100, 100))
+    assert any(t.push(GazeSample(ms, 1100, 600))[1] for ms in range(2500, 3100, 20))
+
+
+def test_dot_place_survives_a_restart(tmp_path):
+    from ddperc.menu import Settings
+    p = tmp_path / "s.json"
+    Settings(path=p, dot=(40, 50), mic="m").save()
+    s = Settings(path=p)
+    s.restore()
+    assert s.dot == (40, 50) and s.mic == "m"
+    p.write_text('{"open_ms": 900, "pick_ms": 900, "mic": "m"}')
+    s.restore()
+    assert s.dot is None and s.mic == "m"
+
+
+def test_overlay_dot_follows_the_mouse_and_stays_on_screen():
+    from ddperc.overlay_draw import OverlayState
+    st = OverlayState()
+    st.apply({"type": "companion", "sprite": [100, 100, 96, 96], "zone": [0, 0, 9, 9], "screen": [1000, 800]})
+    assert st.grab_rect() == (120, 120, 56, 56)
+    st.drag = (48, 48)
+    st.drag_to(500, 400)
+    assert st.sprite == (452, 352, 96, 96)
+    st.drag_to(5000, -50)
+    assert st.sprite == (904, 0, 96, 96)
+    st.apply({"type": "menu_open", "petals": [{"id": "a", "rect": [0, 0, 1, 1]}]})
+    assert st.grab_rect() is None
+
+
+def test_event_bus_hands_over_what_clients_send(tmp_path):
+    import socket, time
+    from ddperc.events import EventBus
+    bus = EventBus(tmp_path / "s.sock")
+    bus.start()
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(str(bus.path))
+    c.sendall(b'{"type":"companion_move","x":1}\nnot json\n[1]\n{"type":')
+    c.sendall(b'"b"}\n')
+    got, end = [], time.time() + 2
+    while len(got) < 2 and time.time() < end:
+        got += bus.received()
+    assert got == [{"type": "companion_move", "x": 1}, {"type": "b"}]
+    bus.close()

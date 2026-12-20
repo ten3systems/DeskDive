@@ -1,10 +1,10 @@
 """ddperc-overlay: click-through display for the companion dot, mic-gate state,
 dwell ring, radial menu and (optionally) a gaze dot.
 
-Display only: it draws ddperc's events and never acts. Wayland uses
-wlr-layer-shell (niri, Hyprland, Sway) via gtk-layer-shell; X11 uses an
-override-redirect RGBA window. Input passes through everywhere (empty input
-region), so it can't steal clicks or focus.
+It draws ddperc's events. Wayland uses wlr-layer-shell (niri, Hyprland, Sway)
+via gtk-layer-shell; X11 uses an override-redirect RGBA window. Input passes
+through everywhere except on the dot itself, which the mouse can drag to a new
+place; ddperc is told where over the same socket and remembers it.
 
   ddperc-overlay [--show-gaze] [--socket PATH]
 
@@ -26,11 +26,13 @@ from .events import default_socket_path
 from .overlay_draw import OverlayState, draw
 
 
-def _reader(path: Path, on_event, on_state) -> None:
+def _reader(path: Path, on_event, on_state, conn: list) -> None:
+    """`conn` holds the live socket, for sending."""
     while True:
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.connect(str(path))
+            conn[:] = [s]
             on_state(True)
             buf = b""
             while True:
@@ -46,6 +48,7 @@ def _reader(path: Path, on_event, on_state) -> None:
                         pass
         except OSError:
             pass
+        conn.clear()
         on_state(False)
         time.sleep(1.0)
 
@@ -110,15 +113,55 @@ def main(argv: list[str] | None = None) -> None:
 
     area.connect("draw", on_draw)
 
-    def make_click_through(*_):
-        # Empty input region: every click and scroll goes to the window below.
-        win.input_shape_combine_region(cairo.Region())
+    conn: list[socket.socket] = []
+    region: list = [0]  # the input region in use, to change it only when needed
 
-    win.connect("realize", make_click_through)
+    def set_input_region(*_):
+        # Only the dot takes the mouse: every other click and scroll goes to the window below.
+        r = st.grab_rect()
+        if not st.drag and [r] != region:
+            region[:] = [r]
+            win.input_shape_combine_region(cairo.Region(cairo.RectangleInt(*r)) if r else cairo.Region())
+
+    def send_place(done: bool) -> None:
+        if conn and st.sprite:
+            try:
+                conn[0].sendall((json.dumps({"type": "companion_move", "x": st.sprite[0], "y": st.sprite[1], "done": done}) + "\n").encode())
+            except OSError:
+                pass
+
+    def on_press(_w, e):
+        if e.button == 1 and st.grab_rect():
+            st.drag = (e.x - st.sprite[0], e.y - st.sprite[1])
+            send_place(False)
+        return True
+
+    def on_motion(_w, e):
+        if st.drag:
+            st.drag_to(e.x, e.y)
+            send_place(False)
+            area.queue_draw()
+        return True
+
+    def on_release(_w, e):
+        if st.drag and e.button == 1:
+            st.drag_to(e.x, e.y)
+            st.drag = None
+            send_place(True)
+            set_input_region()
+            area.queue_draw()
+        return True
+
+    area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+    area.connect("button-press-event", on_press)
+    area.connect("motion-notify-event", on_motion)
+    area.connect("button-release-event", on_release)
+    win.connect("realize", set_input_region)
     win.connect("destroy", Gtk.main_quit)
 
     def handle(ev: dict) -> bool:
         if st.apply(ev):
+            set_input_region()
             area.queue_draw()
         return False
 
@@ -130,12 +173,12 @@ def main(argv: list[str] | None = None) -> None:
 
     threading.Thread(
         target=_reader,
-        args=(a.socket, lambda ev: GLib.idle_add(handle, ev), lambda ok: GLib.idle_add(set_connected, ok)),
+        args=(a.socket, lambda ev: GLib.idle_add(handle, ev), lambda ok: GLib.idle_add(set_connected, ok), conn),
         daemon=True,
     ).start()
 
     win.show_all()
-    make_click_through()
+    set_input_region()
     try:
         Gtk.main()
     except KeyboardInterrupt:

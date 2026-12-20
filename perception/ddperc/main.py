@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--camera", default="0", help="index or device path")
     ap.add_argument("--screen", default="5120x1440", help="WxH of the gaze coordinate space (default: Dave's ultrawide desktop)")
     ap.add_argument("--gaze", choices=["head", "tobiifree", "talon", "mouse-x11", "none"], default="head")
-    ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: bottom-right 96px)")
+    ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: where you last dragged it, else bottom-right 96px)")
     ap.add_argument("--gaze-port", "--talon-port", dest="talon_port", type=int, default=47811, help="UDP port the tobiifree bridge or Talon script sends to")
     ap.add_argument("--gaze-correction", type=Path, help="JSON polynomial correction for tobiifree gaze (local, per rig/person)")
     ap.add_argument("--activation-px", type=int, default=240,
@@ -65,7 +65,6 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     sw, sh = (int(v) for v in a.screen.lower().split("x"))
-    companion = a.companion or Rect(sw - 96 - 24, sh - 96 - 64, 96, 96)
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ddperc"
 
     from .face import GESTURE_URL, FaceTracker, ensure_model
@@ -98,6 +97,7 @@ def main(argv: list[str] | None = None) -> None:
     menu_cfg = MenuConfig.load(a.menu) if a.menu else MenuConfig()
     settings = Settings(pick_ms=menu_cfg.petal_dwell_ms, path=a.settings)
     settings.restore()
+    companion = a.companion or Rect(*(settings.dot or (sw - 96 - 24, sh - 96 - 64)), 96, 96).kept_inside(sw, sh)
 
     bus = EventBus(echo=a.echo)
     bus.start()
@@ -147,8 +147,36 @@ def main(argv: list[str] | None = None) -> None:
     locator = CachedLocator(win_src) if win_src else None
     last_window_id = None
     print(f"events: {bus.path}  windows={locator.name if locator else 'off'}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
-    bus.emit("companion", sticky="companion", sprite=[companion.x, companion.y, companion.w, companion.h],
-             zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh])
+
+    def emit_companion() -> None:
+        bus.emit("companion", sticky="companion", sprite=[companion.x, companion.y, companion.w, companion.h],
+                 zone=[activation.x, activation.y, activation.w, activation.h], screen=[sw, sh])
+
+    def on_client(msg: dict) -> None:
+        """The overlay says the dot is being dragged (`done` false) or was dropped."""
+        nonlocal companion, activation, dragging, last_progress
+        if msg.get("type") != "companion_move":
+            return
+        try:
+            x, y = int(msg["x"]), int(msg["y"])
+        except (KeyError, ValueError, TypeError):
+            return
+        if menu and menu.is_open:
+            return
+        dragging = 0 if msg.get("done") else now
+        companion = Rect(x, y, companion.w, companion.h).kept_inside(sw, sh)
+        activation = companion.grown_to(a.activation_px)
+        dwell.move_to(activation)
+        last_progress = 1.0  # as after firing: nothing to show until gaze has left the dot
+        if menu:
+            menu.move_to(activation)
+        if msg.get("done"):
+            settings.dot = (companion.x, companion.y)
+            settings.save()
+            emit_companion()
+
+    dragging = 0  # when the dot was last reported moving; looking at it then must not open the menu
+    emit_companion()
     flog = a.feature_log.open("a") if a.feature_log else None
 
     from .expression import ExpressionTracker
@@ -193,6 +221,8 @@ def main(argv: list[str] | None = None) -> None:
             if now - last_heartbeat >= HEARTBEAT_MS:
                 last_heartbeat = now
                 bus.emit("heartbeat", gate=gate.state.value)
+            for msg in bus.received():
+                on_client(msg)
             f = face.latest
             if f and f.t_ms != last_face_t:
                 last_face_t = f.t_ms
@@ -261,6 +291,8 @@ def main(argv: list[str] | None = None) -> None:
                         bus.emit("gaze", x=round(s.x), y=round(s.y), valid=s.valid)
                     if menu and menu.is_open:
                         on_menu(menu.push(s))
+                        continue_dwell = False
+                    elif now - dragging < 2000:
                         continue_dwell = False
                     else:
                         continue_dwell = True

@@ -2,12 +2,15 @@
 
 Any number of clients (the DeskDive daemon, a debug `socat`) can connect and
 receive one JSON object per line. The socket is created 0600 in
-$XDG_RUNTIME_DIR, matching DeskDive's own local-only IPC posture.
+$XDG_RUNTIME_DIR, matching DeskDive's own local-only IPC posture. A client may
+also send JSON lines back; `received` hands them over (the overlay reports where
+the companion dot was dragged).
 """
 from __future__ import annotations
 
 import json
 import os
+import queue
 import socket
 import threading
 import time
@@ -31,6 +34,7 @@ class EventBus:
         self._clients: list[socket.socket] = []
         self._lock = threading.Lock()
         self._srv: socket.socket | None = None
+        self._inbox: queue.SimpleQueue[dict] = queue.SimpleQueue()
         # Latest event per sticky key, replayed to clients that connect later
         # (e.g. the overlay starting after ddperc): companion geometry, gate, open menu.
         self._sticky: dict[str, bytes] = {}
@@ -63,6 +67,32 @@ class EventBus:
                     conn.close()
                     continue
                 self._clients.append(conn)
+            threading.Thread(target=self._read, args=(conn,), daemon=True).start()
+
+    def _read(self, conn: socket.socket) -> None:
+        buf = b""
+        while True:
+            try:
+                chunk = conn.recv(4096)
+            except OSError:
+                return
+            if not chunk or len(buf) > 65536:
+                return
+            *lines, buf = (buf + chunk).split(b"\n")
+            for line in lines:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict):
+                    self._inbox.put(msg)
+
+    def received(self) -> list[dict]:
+        """Messages clients have sent since the last call."""
+        out = []
+        while not self._inbox.empty():
+            out.append(self._inbox.get())
+        return out
 
     def emit(self, type_: str, sticky: str | None = None, **fields) -> None:
         msg = {"t": now_ms(), "type": type_, **fields}

@@ -26,12 +26,29 @@ class OverlayState:
     gaze: Optional[tuple[int, int, bool]] = None
     show_gaze: bool = False
     flash: Optional[str] = None  # label of the petal just selected
+    drag: Optional[tuple[float, float]] = None  # pointer offset inside the dot while it is being dragged
+
+    GRAB = 56  # px square around the dot that takes the mouse; everything else is click-through
+
+    def grab_rect(self) -> Optional[tuple[int, int, int, int]]:
+        """Where the mouse can pick the dot up; None while the menu is open."""
+        if not self.sprite or self.petals:
+            return None
+        x, y, w, h = self.sprite
+        return x + (w - self.GRAB) // 2, y + (h - self.GRAB) // 2, self.GRAB, self.GRAB
+
+    def drag_to(self, px: float, py: float) -> None:
+        """Keep the dot under the pointer, whole on the screen."""
+        if self.drag and self.sprite:
+            _, _, w, h = self.sprite
+            self.sprite = (int(min(max(px - self.drag[0], 0), self.screen[0] - w)), int(min(max(py - self.drag[1], 0), self.screen[1] - h)), w, h)
 
     def apply(self, ev: dict) -> bool:
         """Update from one ddperc event; returns True if a redraw is needed."""
         t = ev.get("type")
         if t == "companion":
-            self.sprite, self.zone = tuple(ev["sprite"]), tuple(ev["zone"])
+            if not self.drag:
+                self.sprite, self.zone = tuple(ev["sprite"]), tuple(ev["zone"])
             self.screen = tuple(ev.get("screen", self.screen))
         elif t == "gate":
             self.gate = ev.get("state", "closed")

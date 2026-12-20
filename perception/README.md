@@ -128,7 +128,11 @@ The last item, Settings, has two pages:
 Questions are answered by a small nod (yes) or head shake (no), or by looking at Yes or No.
 No answer within 15 s counts as no. The nod and shake detector used here is looser than the
 one behind `gesture` events, so it only runs while a question is open, and not while you talk.
-Settings are saved to `~/.config/ddperc/settings.json` (`--settings` to change). Saved times
+Drag the dot with the mouse to put it anywhere; the menu fans out from there (checked on
+1440 px high screens; on 1080 px, petals can overlap when the dot is mid-screen). It doesn't
+open until you have looked away from the new place once.
+
+Settings, and where you put the dot, are saved to `~/.config/ddperc/settings.json` (`--settings` to change). Saved times
 win over `petal_dwell_ms`; `--dwell-ms` and `--mic` win over the saved values at start.
 
 Default items: Dictate (opens the mic once, no face check, closes
@@ -145,8 +149,8 @@ the local Confirm gate like a spoken one. ddperc only emits events; DeskDive act
 `menu_select`.
 
 The overlay draws the companion dot (coloured by gate state: grey closed, amber armed,
-cyan verify, green open), the dwell ring, the menu and optionally a gaze dot. It is
-click-through and display-only:
+cyan verify, green open), the dwell ring, the menu and optionally a gaze dot. Everything
+except the closed dot is click-through:
 
 ```sh
 ddperc-overlay [--show-gaze]

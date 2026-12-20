@@ -54,6 +54,7 @@ class Settings:
     open_ms: int = 900  # look at the companion this long to open the menu
     pick_ms: int = 900  # look at a petal this long to pick it
     mic: Optional[str] = None  # PulseAudio source name; None = the system default
+    dot: Optional[tuple[int, int]] = None  # top-left of the companion dot once dragged; None = the default corner
     path: Optional[Path] = None
 
     STEP_MS = 200
@@ -67,6 +68,11 @@ class Settings:
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.mic = saved.get("mic") or None
+        try:
+            x, y = saved["dot"]
+            self.dot = (int(x), int(y))
+        except (KeyError, ValueError, TypeError):
+            self.dot = None
 
     def step(self, which: str, direction: int) -> None:
         setattr(self, which, self._clamp(getattr(self, which) + direction * self.STEP_MS))
@@ -75,7 +81,7 @@ class Settings:
         if self.path:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic}))
+                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic, "dot": self.dot}))
             except OSError as e:
                 print(f"menu settings not saved: {e}")
 
@@ -231,6 +237,10 @@ class RadialMenu:
         """Put a yes/no question up. `then` gets True only for a yes; no and no answer are both False."""
         self._question = (qid, text, then)
         return self._show("question", t_ms, picked)
+
+    def move_to(self, anchor: Rect) -> None:
+        """Fan out from `anchor` from now on. Only while closed."""
+        self.anchor = anchor
 
     def answer(self, yes: bool, by: str) -> list[MenuEvent]:
         """Answer the open question; `by` is nod, shake, gaze or timeout."""
