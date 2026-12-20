@@ -8,6 +8,8 @@ https://claude.ai/artifact/VGcuUxBjrv6FLBquR9Y7Cb
 
 ## Run
 
+Prerequisite: PortAudio for the mic (`sudo apt install libportaudio2`, or your distro's equivalent).
+
 ```sh
 cd perception
 python3 -m venv .venv && . .venv/bin/activate
@@ -27,7 +29,7 @@ socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/deskdive-perception.sock
 ```
 
 Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X11 only),
-`--camera /dev/video2`, `--mic <device>`, `--no-audio`,
+`--gaze talon` (Tobii via Talon, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
 `--feature-log feats.jsonl` (per-frame blendshapes for tuning the gate offline).
 
 ## What to check in the spike
@@ -38,7 +40,8 @@ Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X
    screen) and misses.
 2. **Dwell**: does the head pointer land on the companion corner reliably, and does
    400 ms feel right?
-3. **Latency/CPU**: the `fps` field in `face` events; MediaPipe runs on CPU here.
+3. **Latency/CPU**: the `fps` field in `face` events. MediaPipe runs on CPU; measured 24 to 28 fps
+   with an MX Brio on TURBO.
 
 ## Events
 
@@ -52,6 +55,12 @@ Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X
 
 ## Tobii 4C
 
-`scripts/tobii-check.sh` checks USB enumeration, kernel messages, udev rules and
-whether any Tobii engine is installed. The 4C's IR lights stay off until an engine
-subscribes to gaze, so dark LEDs on Linux are expected until that is set up.
+`scripts/tobii-check.sh` checks USB enumeration, kernel messages, udev rules, any
+Tobii engine, and Talon. The 4C's IR lights stay off until something subscribes to
+gaze, so dark LEDs on Linux are expected until Talon (or an engine) is running.
+
+**Via Talon.** Talon ships its own Linux driver for the 4C. Copy
+`talon/ddperc_gaze.py` into `~/.talon/user/`, start Talon, then run
+`ddperc --gaze talon --preview`. The script forwards normalised gaze over UDP to
+127.0.0.1:47811 (`--talon-port` to change). The Talon side is untested; if
+Talon's log shows an error from that script, send it over.

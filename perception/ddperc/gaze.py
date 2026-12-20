@@ -117,6 +117,48 @@ class X11Mouse:
         return GazeSample(t_ms, float(p.root_x), float(p.root_y))
 
 
+class TalonGaze:
+    """Tobii gaze relayed by Talon (which ships its own Linux Tobii driver).
+
+    The Talon user script in perception/talon/ddperc_gaze.py sends one UDP
+    datagram per gaze frame to 127.0.0.1:<port>: {"x": 0..1, "y": 0..1, "t": ...}
+    in normalised screen coordinates. We keep only the newest sample.
+    """
+
+    name = "talon"
+
+    def __init__(self, screen_w: int, screen_h: int, port: int = 47811):
+        import json
+        import socket
+        import threading
+
+        self.w, self.h = screen_w, screen_h
+        self._latest: Optional[tuple[int, float, float]] = None
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.bind(("127.0.0.1", port))
+        self._json = json
+
+        def rx() -> None:
+            import time
+
+            while True:
+                try:
+                    data, _ = self._sock.recvfrom(512)
+                    m = self._json.loads(data)
+                    self._latest = (int(time.monotonic() * 1000), float(m["x"]), float(m["y"]))
+                except (OSError, ValueError, KeyError):
+                    if self._sock.fileno() < 0:
+                        return
+
+        threading.Thread(target=rx, name="ddperc-talon", daemon=True).start()
+
+    def sample(self, t_ms: int) -> Optional[GazeSample]:
+        if not self._latest:
+            return None
+        ts, nx, ny = self._latest
+        return GazeSample(ts, nx * (self.w - 1), ny * (self.h - 1), valid=t_ms - ts < 150)
+
+
 def x11_available() -> bool:
     return bool(os.environ.get("DISPLAY")) and os.environ.get("XDG_SESSION_TYPE", "x11") != "wayland"
 

@@ -64,10 +64,22 @@ class FaceTracker:
         self._t0 = time.monotonic()
 
     def start(self) -> None:
-        threading.Thread(target=self._run, daemon=True).start()
+        self._th = threading.Thread(target=self._run, name="ddperc-face", daemon=True)
+        self._th.start()
 
     def stop(self) -> None:
+        """Stop capture and release MediaPipe before interpreter shutdown.
+
+        Letting the daemon thread die inside detect_for_video() at exit aborts
+        with "FATAL: exception not rethrown"; closing the landmarker explicitly
+        avoids a FaceLandmarker.__del__ traceback afterwards.
+        """
         self._stop.set()
+        th = getattr(self, "_th", None)
+        if th is not None:
+            th.join(2)
+        if th is None or not th.is_alive():
+            self._lm.close()
 
     def _run(self) -> None:
         cv2, mp = self._cv2, self._mp
