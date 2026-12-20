@@ -19,6 +19,9 @@ from .menu import MenuConfig, RadialMenu
 from .windows import CachedLocator, detect as detect_windows
 
 TICK_S = 1 / 60
+# DeskDive treats ~1 s without any event as a dead sidecar and closes the mic,
+# so a frozen (SIGSTOP, hung) ddperc can't leave it open.
+HEARTBEAT_MS = 250
 FACE_EMIT_MS = 100
 
 
@@ -105,6 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     flog = a.feature_log.open("a") if a.feature_log else None
 
     last_face_t = -1
+    last_heartbeat = 0
     last_face_emit = 0
     last_progress = 0.0
     gaze_pt = None
@@ -129,6 +133,9 @@ def main(argv: list[str] | None = None) -> None:
         while True:
             t0 = time.monotonic()
             now = int(t0 * 1000)
+            if now - last_heartbeat >= HEARTBEAT_MS:
+                last_heartbeat = now
+                bus.emit("heartbeat", gate=gate.state.value)
             f = face.latest
             if f and f.t_ms != last_face_t:
                 last_face_t = f.t_ms

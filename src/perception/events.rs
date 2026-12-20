@@ -55,6 +55,9 @@ pub enum PerceptionEvent {
         t: i64,
         x: f64,
         y: f64,
+        /// Window under the fixation (null when none or no locator).
+        #[serde(default)]
+        window: Option<serde_json::Value>,
     },
     FixationEnd {
         t: i64,

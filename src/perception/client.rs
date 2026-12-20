@@ -19,6 +19,10 @@ const BACKOFF_MIN: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// A single line longer than this is treated as a broken stream.
 const MAX_LINE: usize = 64 * 1024;
+/// ddperc sends a heartbeat every 250 ms. A stream silent for this long is a
+/// frozen or hung sidecar: treat it as disconnected so the mic gate closes,
+/// even though the socket itself is still up (SIGSTOP keeps it accepting).
+const STALE_AFTER: Duration = Duration::from_millis(1000);
 
 /// The window under the user's latest fixation, as reported by ddperc.
 #[derive(Clone, Debug)]
@@ -97,18 +101,29 @@ async fn run(
         };
         match stream {
             Ok(stream) => {
-                tracing::info!("Perception connected: {}", path.display());
-                warned = false;
-                backoff = BACKOFF_MIN;
                 connected.send_replace(true);
-                read_stream(stream, &events, &gate, &gaze, &cancel).await;
+                let live = read_stream(stream, &events, &gate, &gaze, &cancel, STALE_AFTER).await;
                 connected.send_replace(false);
                 gate.send_replace(GateState::Closed);
                 gaze.send_replace(None);
                 if cancel.is_cancelled() {
                     return;
                 }
-                tracing::warn!("Perception disconnected; microphone gate closed until it returns.");
+                if live {
+                    // Only a stream that actually talked counts as a recovery; a
+                    // frozen sidecar still accepts connections but says nothing.
+                    backoff = BACKOFF_MIN;
+                    warned = false;
+                    tracing::warn!(
+                        "Perception disconnected or went silent; microphone gate closed until it returns."
+                    );
+                } else if !warned {
+                    tracing::warn!(
+                        "Perception socket at {} accepts but sends nothing (sidecar frozen?); microphone gate stays closed.",
+                        path.display()
+                    );
+                    warned = true;
+                }
             }
             Err(e) => {
                 if !warned {
@@ -128,24 +143,37 @@ async fn run(
     }
 }
 
+/// Returns true if at least one line arrived (the sidecar was alive).
 async fn read_stream(
     stream: UnixStream,
     events: &broadcast::Sender<PerceptionEvent>,
     gate: &watch::Sender<GateState>,
     gaze: &watch::Sender<Option<GazeContext>>,
     cancel: &CancellationToken,
-) {
+    stale_after: Duration,
+) -> bool {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    let mut live = false;
     loop {
         line.clear();
         let n = tokio::select! {
-            _ = cancel.cancelled() => return,
-            r = reader.read_line(&mut line) => match r { Ok(n) => n, Err(_) => return },
+            _ = cancel.cancelled() => return live,
+            r = tokio::time::timeout(stale_after, reader.read_line(&mut line)) => match r {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => return live,
+                Err(_) => {
+                    if live {
+                        tracing::warn!("Perception sent nothing for {stale_after:?}; treating it as disconnected.");
+                    }
+                    return live;
+                }
+            },
         };
         if n == 0 || line.len() > MAX_LINE {
-            return;
+            return live;
         }
+        live = true;
         let Some(ev) = PerceptionEvent::parse(line.trim_end()) else {
             continue;
         };
@@ -167,6 +195,20 @@ async fn read_stream(
                     source: source.clone(),
                     at: Instant::now(),
                 }));
+            }
+            // gaze_window only fires when the window changes; every fixation
+            // refreshes the context so a long look at one window stays fresh.
+            PerceptionEvent::Fixation { window, x, y, .. } => {
+                gaze.send_modify(|g| {
+                    let source = g.as_ref().and_then(|g| g.source.clone());
+                    *g = Some(GazeContext {
+                        window: window.clone(),
+                        x: *x,
+                        y: *y,
+                        source,
+                        at: Instant::now(),
+                    });
+                });
             }
             _ => {}
         }
@@ -225,6 +267,68 @@ mod tests {
             .await
             .unwrap();
         gate.wait_for(|g| *g == GateState::Hold).await.unwrap();
+        h.stop();
+    }
+
+    #[tokio::test]
+    async fn fixation_refreshes_gaze_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let h = PerceptionClient::spawn(path.clone());
+        let mut events = h.subscribe();
+        let (mut conn, _) = listener.accept().await.unwrap();
+        conn.write_all(b"{\"t\":1,\"type\":\"gaze_window\",\"window\":{\"app\":\"kitty\"},\"x\":5,\"y\":6,\"source\":\"niri\"}\n")
+            .await
+            .unwrap();
+        events.recv().await.unwrap();
+        let first = h.gaze().unwrap().at;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        conn.write_all(
+            b"{\"t\":2,\"type\":\"fixation\",\"x\":7,\"y\":8,\"window\":{\"app\":\"kitty\"}}\n",
+        )
+        .await
+        .unwrap();
+        events.recv().await.unwrap();
+        let g = h.gaze().unwrap();
+        assert!(g.at > first);
+        assert_eq!((g.x, g.y), (7.0, 8.0));
+        assert_eq!(g.source.as_deref(), Some("niri"));
+        assert_eq!(g.window.unwrap()["app"], "kitty");
+        h.stop();
+    }
+
+    #[tokio::test]
+    async fn silent_sidecar_closes_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let h = PerceptionClient::spawn(path.clone());
+        let mut gate = h.gate();
+        let (mut conn, _) = listener.accept().await.unwrap();
+        conn.write_all(b"{\"t\":1,\"type\":\"gate\",\"state\":\"open\",\"prev\":\"verify\"}\n")
+            .await
+            .unwrap();
+        gate.wait_for(|g| *g == GateState::Open).await.unwrap();
+        // Heartbeats keep it open.
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            conn.write_all(b"{\"t\":2,\"type\":\"heartbeat\",\"gate\":\"open\"}\n")
+                .await
+                .unwrap();
+        }
+        assert_eq!(*gate.borrow(), GateState::Open);
+        // Then the sidecar freezes: socket stays up, nothing arrives.
+        let t0 = Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            gate.wait_for(|g| *g == GateState::Closed),
+        )
+        .await
+        .expect("gate closes on a silent stream")
+        .unwrap();
+        assert!(t0.elapsed() < Duration::from_millis(1500));
+        drop(conn);
         h.stop();
     }
 }

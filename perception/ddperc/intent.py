@@ -55,6 +55,7 @@ class IntentConfig:
     verify_jaw: float = 0.08  # sweep on TURBO mic-215843 + mic-220524: 0.07-0.09 -> 0 false, 8/8 phrases
     verify_ms: int = 700
     dictate_wait_ms: int = 5000  # one-shot dictation closes if no speech starts by then
+    dictate_max_ms: int = 30000  # hard cap on one dictation, whatever is audible
 
 
 MOUTH_SHAPES = ("jawOpen", "mouthClose", "mouthFunnel", "mouthPucker", "mouthLowerDownLeft",
@@ -109,6 +110,8 @@ class MicGate:
         self._forced = False
         self._dictate = False  # one-shot open from the menu; ends on normal silence
         self._dictate_heard = False
+        self._dictate_start_ms = 0
+        self._face_present = False
         self._prev_blend: Optional[Mapping[str, float]] = None
         self._last_mouth_ms = -10**9
         self.motion = 0.0
@@ -138,6 +141,7 @@ class MicGate:
         if self._forced:
             return None
         self._dictate, self._dictate_heard = True, False
+        self._dictate_start_ms = t_ms
         if self.state in (Gate.OPEN, Gate.HOLD):
             return None
         self._last_speech_ms = t_ms
@@ -145,7 +149,22 @@ class MicGate:
 
     @property
     def _exempt(self) -> bool:
-        return self._forced or self._dictate
+        """Face checks are skipped while forced, and for dictation only until the
+        first speech is heard. After that, speech must match mouth movement as
+        usual, or a podcast would keep a dictation open indefinitely."""
+        return self._forced or (self._dictate and not self._dictate_heard)
+
+    def _attributed(self, t_ms: int) -> bool:
+        if self._exempt or self.mouth_active(t_ms):
+            return True
+        # Dictating while out of the camera's view: no face to check against,
+        # bounded by dictate_max_ms.
+        return self._dictate and not self._face_present
+
+    def _dictate_capped(self, t_ms: int) -> Optional[GateEvent]:
+        if self._dictate and self.state != Gate.CLOSED and t_ms - self._dictate_start_ms > self.cfg.dictate_max_ms:
+            return self._to(t_ms, Gate.CLOSED, "dictate_cap")
+        return None
 
     def mouth_active(self, t_ms: int) -> bool:
         return t_ms - self._last_mouth_ms <= self.cfg.mouth_recent_ms
@@ -158,6 +177,10 @@ class MicGate:
         return None
 
     def on_face(self, f: FaceSignals) -> Optional[GateEvent]:
+        self._face_present = f.present
+        capped = self._dictate_capped(f.t_ms)
+        if capped:
+            return capped
         if self.state == Gate.VERIFY and f.present and f.t_ms >= self._since_ms:
             self._verify_peak_jaw = max(self._verify_peak_jaw, f.blend.get("jawOpen", 0.0))
         s = intent_score(f, self._prev_jaw, self.cfg)
@@ -172,13 +195,17 @@ class MicGate:
             return self._to(f.t_ms, Gate.ARMED, f"score={self.score:.2f}")
         if self.state == Gate.VERIFY:
             return self._verify_step(f.t_ms)
-        if self.state in (Gate.OPEN, Gate.HOLD) and not self._exempt and f.t_ms - self._last_mouth_ms > self.cfg.mouth_idle_close_ms:
+        if (self.state in (Gate.OPEN, Gate.HOLD) and not self._exempt and (f.present or not self._dictate)
+                and f.t_ms - self._last_mouth_ms > self.cfg.mouth_idle_close_ms):
             return self._to(f.t_ms, Gate.CLOSED, "mouth_idle")
         return None
 
     def on_vad(self, t_ms: int, speech: bool) -> Optional[GateEvent]:
         # Only speech that coincides with mouth movement is attributed to the user.
-        mine = speech and (self._exempt or self.mouth_active(t_ms))
+        capped = self._dictate_capped(t_ms)
+        if capped:
+            return capped
+        mine = speech and self._attributed(t_ms)
         if mine:
             self._last_speech_ms = t_ms
             if self._dictate:

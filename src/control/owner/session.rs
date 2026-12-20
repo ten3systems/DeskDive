@@ -161,6 +161,7 @@ impl Owner {
 
     pub(super) async fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
+        self.status.muted = muted;
         if muted {
             self.partial(String::new());
             self.speech = None;

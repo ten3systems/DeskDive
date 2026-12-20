@@ -674,3 +674,33 @@ async fn microphone_eof_does_not_promote_a_speculative_command() {
         );
     }
 }
+
+// The context deadline bounds each transcription request, not the microphone
+// stream: a mic that has been open longer than model_timeout still transcribes.
+#[tokio::test]
+async fn microphone_outlives_the_request_deadline() {
+    let (stt, listener) = local_base().await;
+    let server =
+        tokio::spawn(async move { reply(&listener, true, "200 OK", r#"{"text":"later"}"#).await });
+    let mut ctx = context();
+    ctx.deadline = Instant::now() + Duration::from_millis(200);
+    let (mic, pcm) = unbounded();
+    let mut events = stt.open(ctx, pcm.boxed());
+    let feeder = tokio::spawn(async move {
+        mic.unbounded_send(ambient().repeat(10)).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        mic.unbounded_send(speech_clip()).unwrap();
+        mic.unbounded_send(ambient().repeat(40)).unwrap();
+        mic
+    });
+    let got = tokio::time::timeout(
+        Duration::from_secs(5),
+        (&mut events).take(3).try_collect::<Vec<_>>(),
+    )
+    .await
+    .expect("transcript before timeout")
+    .expect("no deadline error");
+    assert_eq!(got, transcript("later"));
+    server.await.unwrap();
+    drop(feeder.await.unwrap());
+}

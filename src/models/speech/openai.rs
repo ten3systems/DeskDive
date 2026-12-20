@@ -358,6 +358,16 @@ impl Speech for Transcriber {
             None => pcm,
         };
         let controlled = policy.is_some();
+        // The caller's deadline is a per-request budget, not a lifetime for the
+        // microphone stream: a live mic that expired every model_timeout cut
+        // speech mid-phrase and dropped the pre-roll on reopen. Keep the stream
+        // open until cancelled and give each transcription its own deadline.
+        let request_budget = ctx
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
+        let mut ctx = ctx;
+        ctx.deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(u32::MAX.into());
         let chunks = segments(ctx.clone(), pcm, policy);
         let mut chunks = if controlled {
             continuous(chunks)
@@ -368,8 +378,9 @@ impl Speech for Transcriber {
         output(ctx.clone(), move |events| async move {
             let request = |samples: Pcm| {
                 let client = client.clone();
-                let request_ctx = ctx.clone();
-                output(ctx.clone(), move |events| async move {
+                let mut request_ctx = ctx.clone();
+                request_ctx.deadline = tokio::time::Instant::now() + request_budget;
+                output(request_ctx.clone(), move |events| async move {
                     client.transcribe(&request_ctx, &samples, &events).await
                 })
             };

@@ -36,7 +36,6 @@ pub(super) fn action_for(id: &str, command: Option<&str>) -> MenuAction {
 pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) {
     tokio::spawn(async move {
         let mut events = perception.subscribe();
-        let mut muted = false;
         loop {
             let ev = match events.recv().await {
                 Ok(ev) => ev,
@@ -49,10 +48,12 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
             let action = action_for(&id, command.as_deref());
             tracing::info!("Perception menu: {id} -> {action:?}");
             let result = match action {
-                MenuAction::ToggleMute => {
-                    muted = !muted;
-                    control.set_muted(muted).await
-                }
+                // Read the real state each time: the tray or panel may have
+                // changed it since the last petal pick.
+                MenuAction::ToggleMute => match control.status().await {
+                    Ok(s) => control.set_muted(!s.muted).await,
+                    Err(e) => Err(e),
+                },
                 MenuAction::PauseResume => match control.status().await {
                     Ok(s) if s.state == SessionState::Paused => control.resume().await,
                     Ok(_) => control.pause().await,

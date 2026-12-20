@@ -269,8 +269,8 @@ def test_dictate_waits_for_speech_then_closes_on_silence():
     g = MicGate()
     ev = g.dictate(0)
     assert ev.state == Gate.OPEN and ev.reason == "dictate"
-    # 2 s of silence before you start: stays open, no face needed
-    evs = simulate(g, 6000, lambda t: 0.0, lambda t: 2000 <= t < 3500)
+    # 2 s of silence before you start: stays open; then you talk until 3.5 s
+    evs = simulate(g, 6000, talking(2000, 3500), lambda t: 2000 <= t < 3500)
     states = [(s, r) for _, s, r in evs]
     assert (Gate.HOLD, "silence") in states and states[-1] == (Gate.CLOSED, "hold_elapsed")
     assert all(t > 3500 for t, _, _ in evs)
@@ -281,6 +281,48 @@ def test_dictate_times_out_without_speech():
     g.dictate(0)
     evs = simulate(g, 7000, lambda t: 0.0, lambda t: False)
     assert evs[-1][1:] == (Gate.CLOSED, "dictate_timeout")
+
+
+def test_dictate_closes_on_other_voices_after_first_speech():
+    g = MicGate()
+    g.dictate(0)
+    # podcast audible the whole time, your face visible and still
+    evs = simulate(g, 20000, lambda t: 0.0, lambda t: True)
+    assert evs and evs[-1][1] == Gate.CLOSED
+    assert evs[-1][0] < 3000, evs
+
+
+def test_dictate_you_talk_then_podcast_continues():
+    g = MicGate()
+    g.dictate(0)
+    evs = simulate(g, 20000, talking(500, 3000), lambda t: t >= 500)
+    closed = [t for t, s, _ in evs if s == Gate.CLOSED]
+    assert closed and 3000 < closed[0] < 5000, evs
+
+
+def test_dictate_hard_cap():
+    g = MicGate()
+    g.dictate(0)
+    evs = simulate(g, 40000, talking(500, 40000), lambda t: t >= 500)
+    assert (Gate.CLOSED, "dictate_cap") in [(s, r) for _, s, r in evs]
+    assert [t for t, s, _ in evs if s == Gate.CLOSED][0] <= 30100
+
+
+def test_dictate_with_face_out_of_view_still_works():
+    from ddperc.intent import FaceSignals
+    g = MicGate()
+    g.dictate(0)
+    evs = []
+    for t in range(0, 6000, 30):
+        if t % 90 == 0:
+            ev = g.on_face(FaceSignals(t, {}, 0.0, 0.0, False))
+            if ev:
+                evs.append((t, ev.state, ev.reason))
+        ev = g.on_vad(t, 500 <= t < 3000)
+        if ev:
+            evs.append((t, ev.state, ev.reason))
+    assert all(t >= 3000 for t, _, _ in evs), evs
+    assert evs[-1][1] == Gate.CLOSED
 
 
 def _menu(screen=(5120, 1440)):

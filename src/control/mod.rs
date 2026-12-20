@@ -386,6 +386,9 @@ pub struct ControlStatus {
     pub execution_epoch: ExecutionEpoch,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_owner: Option<GrantOwner>,
+    /// Voice input muted (tray, panel or a client). Lets toggles read the real state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug)]

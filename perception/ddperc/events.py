@@ -70,7 +70,7 @@ class EventBus:
         if sticky:
             with self._lock:
                 self._sticky[sticky] = line
-        if self.echo:
+        if self.echo and type_ != "heartbeat":
             print(line.decode(), end="", flush=True)
         with self._lock:
             dead = []

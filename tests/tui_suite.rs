@@ -163,6 +163,7 @@ fn connected(app: &mut Console, nonce: uuid::Uuid, revision: u64, locale: Locale
             review_id: None,
             execution_epoch: Default::default(),
             grant_owner: None,
+            muted: false,
         },
         grant_owner: None,
         settings: RuntimeSettings {

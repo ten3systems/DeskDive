@@ -206,6 +206,7 @@ impl Owner {
                 review_id: None,
                 execution_epoch: ExecutionEpoch(1),
                 grant_owner: None,
+                muted: false,
             },
             token: CancellationToken::new(),
             job: None,
