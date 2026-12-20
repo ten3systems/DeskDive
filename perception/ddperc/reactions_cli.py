@@ -14,6 +14,7 @@ and nothing here uploads anything.
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import shutil
 import subprocess
@@ -277,9 +278,11 @@ def make_handler(d: Path, recording: Path | None = None):
             self._send(code, json.dumps(obj).encode(), "application/json")
 
         def _host_ok(self) -> bool:
-            # Refuse DNS-rebinding requests that reach 127.0.0.1 under another name.
+            # Refuse DNS-rebinding requests that reach 127.0.0.1 under another name,
+            # and requests other sites make the browser send (<video src>, forms).
             host = self.headers.get("Host", "").rsplit(":", 1)[0]
-            if host in ("127.0.0.1", "localhost"):
+            cross = self.headers.get("Sec-Fetch-Site", "") == "cross-site"
+            if host in ("127.0.0.1", "localhost") and not cross:
                 return True
             self._send(HTTPStatus.FORBIDDEN, b"", "text/plain")
             return False
@@ -326,7 +329,9 @@ def make_handler(d: Path, recording: Path | None = None):
                 return
             try:
                 n = int(self.headers.get("Content-Length", "0"))
-                rec = json.loads(self.rfile.read(min(n, 10000)))
+                if not 0 < n <= 10000:
+                    raise ValueError("body must be 1-10000 bytes")
+                rec = json.loads(self.rfile.read(n))
                 ids = {m["id"] for m in json.loads(moments_path.read_text())["moments"]}
                 rec = R.validate_label(rec, ids)
             except (ValueError, KeyError, json.JSONDecodeError) as e:
@@ -370,6 +375,8 @@ def cmd_summary(a) -> None:
 
 
 def main(argv=None) -> None:
+    # Face tracks, clips and labels are personal data: private by default.
+    os.umask(0o077)
     ap = argparse.ArgumentParser(prog="ddperc-reactions", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 

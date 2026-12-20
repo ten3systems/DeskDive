@@ -148,18 +148,49 @@ class PolyCorrection:
         return Xc / self.w + 0.5, Yc / self.h + 0.5
 
 
+GAZE_TOKEN_FILE = "ddperc-gaze.token"
+
+
+def gaze_token(runtime_dir: Optional[str] = None) -> str:
+    """Shared secret for the UDP gaze relay, read or created (0600) in the
+    runtime dir. Any local process can send to 127.0.0.1, and gaze drives menu
+    picks, so datagrams without this token are dropped. The bridge reads or
+    creates the same file, whichever starts first."""
+    import os
+    import secrets
+    from pathlib import Path
+
+    from .events import runtime_dir as _runtime_dir
+
+    path = Path(runtime_dir or _runtime_dir()) / GAZE_TOKEN_FILE
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        st = os.lstat(path)
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise SystemExit(f"{path} must be owned by you and mode 0600")
+        return path.read_text().strip()
+    token = secrets.token_hex(16)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    return token
+
+
 class UdpGaze:
     """Gaze relayed over local UDP by a separate tracker process.
 
     Each datagram is JSON {"x": 0..1, "y": 0..1, "valid"?: bool} in normalised
     screen coordinates; we keep only the newest. The relay is
     perception/bridges/tobiifree (GPL-3.0, own process), which sends explicit
-    valid=false when no eye is found.
+    valid=false when no eye is found. Datagrams must carry the shared token
+    from `gaze_token()` as "k"; others are dropped.
     """
 
     def __init__(self, screen_w: int, screen_h: int, port: int = 47811, name: str = "udp",
-                 correction: Optional[PolyCorrection] = None):
+                 correction: Optional[PolyCorrection] = None, token: Optional[str] = None):
+        import hmac
         import json
+        import math
         import socket
         import threading
         import time
@@ -168,6 +199,7 @@ class UdpGaze:
         self.w, self.h = screen_w, screen_h
         self.correction = correction
         self._latest: Optional[tuple[int, float, float, bool]] = None
+        key = (token if token is not None else gaze_token()).encode()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("127.0.0.1", port))
 
@@ -176,8 +208,12 @@ class UdpGaze:
                 try:
                     data, _ = self._sock.recvfrom(512)
                     m = json.loads(data)
+                    if not isinstance(m, dict) or not hmac.compare_digest(str(m.get("k", "")).encode(), key):
+                        continue
                     valid = bool(m.get("valid", True))
                     x, y = float(m.get("x", -1)), float(m.get("y", -1))
+                    if not (math.isfinite(x) and math.isfinite(y)):
+                        continue
                     self._latest = (int(time.monotonic() * 1000), x, y, valid)
                 except (OSError, ValueError, TypeError):
                     if self._sock.fileno() < 0:
