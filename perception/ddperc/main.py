@@ -53,6 +53,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--mic", default=None, help="sounddevice input device")
     ap.add_argument("--utt-dir", type=Path, default=Path.home() / ".cache/ddperc/utterances")
+    ap.add_argument("--hands", action="store_true", help="hand gestures (swipe, flick, thumb up/down) via MediaPipe Gesture Recognizer")
+    ap.add_argument("--no-head-gestures", action="store_true", help="don't detect nod / shake")
+    ap.add_argument("--mirrored", action="store_true", help="the camera image is mirrored (flips swipe directions)")
+    ap.add_argument("--gestures", type=Path, help='JSON {"gesture": "intent" or null} overriding the default gesture->intent map')
     ap.add_argument("--no-expression", action="store_true", help="don't publish the live expression state")
     ap.add_argument("--feature-log", type=Path, help="append per-frame features (jsonl) for offline tuning")
     ap.add_argument("--preview", action="store_true")
@@ -63,10 +67,17 @@ def main(argv: list[str] | None = None) -> None:
     companion = a.companion or Rect(sw - 96 - 24, sh - 96 - 64, 96, 96)
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ddperc"
 
-    from .face import FaceTracker, ensure_model
+    from .face import GESTURE_URL, FaceTracker, ensure_model
+    from .gestures import DEFAULT_INTENTS, HandConfig, HandGestures, HeadGestures
 
     camera: int | str = int(a.camera) if a.camera.isdigit() else a.camera
-    face = FaceTracker(ensure_model(cache), camera)
+    face = FaceTracker(ensure_model(cache), camera, gesture_model=ensure_model(cache, GESTURE_URL) if a.hands else None)
+    intents = dict(DEFAULT_INTENTS)
+    if a.gestures:
+        intents.update(json.loads(a.gestures.read_text()))
+    head_g = None if a.no_head_gestures else HeadGestures()
+    hand_g = HandGestures(HandConfig(mirrored=a.mirrored)) if a.hands else None
+    last_hand_t = -1
     face.start()
 
     head = HeadPointer(sw, sh)
@@ -145,6 +156,10 @@ def main(argv: list[str] | None = None) -> None:
                 last_face_t = f.t_ms
                 head.update(f.t_ms, f.yaw, f.pitch)
                 on_gate(gate.on_face(f))
+                if head_g:
+                    gev = head_g.push(f.t_ms, f.yaw, f.pitch, f.present, suppressed=gate.releasing)
+                    if gev:
+                        bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
                 if expr:
                     xev = expr.push(f, talking=gate.releasing)
                     if xev:
@@ -156,6 +171,12 @@ def main(argv: list[str] | None = None) -> None:
                     top = sorted(f.blend.items(), key=lambda kv: -kv[1])[:6] if f.present else []
                     bus.emit("face", present=f.present, yaw=round(f.yaw, 1), pitch=round(f.pitch, 1),
                              intent=round(gate.score, 3), top={k: round(v, 2) for k, v in top}, fps=round(face.fps, 1))
+            hand = face.latest_hand
+            if hand_g and hand and hand[0] != last_hand_t:
+                last_hand_t = hand[0]
+                gev = hand_g.push(hand[0], hand[1])
+                if gev:
+                    bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)
             if mic:
                 for t, speech in mic.poll():
                     if flog:

@@ -1,0 +1,108 @@
+import math
+
+from ddperc.gestures import HandConfig, HandGestures, HandSample, HeadGestures, palm_sample
+
+
+def head_run(fn, seconds=6, hz=30, suppressed=False):
+    g = HeadGestures()
+    out = []
+    for i in range(int(seconds * hz)):
+        t = int(i * 1000 / hz)
+        yaw, pitch = fn(t / 1000)
+        ev = g.push(t, yaw, pitch, True, suppressed)
+        if ev:
+            out.append((round(t / 1000, 2), ev.gesture))
+    return out
+
+
+def burst(t0, dur, amp, freq):
+    return lambda s: amp * math.sin(2 * math.pi * freq * (s - t0)) if t0 <= s < t0 + dur else 0.0
+
+
+def test_nod_and_shake():
+    nod = burst(1, 1.2, 8, 2.0)
+    shake = burst(4, 1.2, 12, 2.0)
+    evs = head_run(lambda s: (2 + shake(s), -3 + nod(s)))
+    assert [g for _, g in evs] == ["nod", "shake"], evs
+    assert 1 < evs[0][0] < 2.3 and 4 < evs[1][0] < 5.3
+
+
+def test_single_glance_and_single_nod_do_not_fire():
+    glance = lambda s: 30.0 if 1 <= s < 2 else 0.0
+    one_nod = burst(3, 0.5, 8, 1.0)  # down and back once
+    assert head_run(lambda s: (glance(s), one_nod(s))) == []
+
+
+def test_slow_drift_and_jitter_do_not_fire():
+    import random
+    r = random.Random(1)
+    assert head_run(lambda s: (10 * math.sin(s / 2) + r.gauss(0, 1), 5 * math.sin(s / 3) + r.gauss(0, 1)), seconds=60) == []
+
+
+def test_diagonal_head_roll_is_neither():
+    b = burst(1, 1.2, 10, 2.0)
+    assert head_run(lambda s: (b(s), b(s))) == []
+
+
+def test_suppressed_while_talking():
+    nod = burst(1, 1.2, 8, 2.0)
+    assert head_run(lambda s: (0.0, nod(s)), suppressed=True) == []
+
+
+def hand_run(path, hz=15, cfg=None, open_=True, gesture=""):
+    g = HandGestures(cfg)
+    out = []
+    for i in range(int(4 * hz)):
+        t = int(i * 1000 / hz)
+        p = path(t / 1000)
+        s = None if p is None else HandSample(t, p[0], p[1], open_, gesture, 0.9)
+        ev = g.push(t, s)
+        if ev:
+            out.append((round(t / 1000, 2), ev.gesture))
+    return out
+
+
+def test_swipes_and_return_stroke_ignored():
+    def path(s):
+        if s < 0.5:
+            return None
+        if s < 1.0:
+            return (0.3 + 0.8 * (s - 0.5), 0.5)  # image-right fast = your left
+        if s < 1.5:
+            return (0.7 - 0.8 * (s - 1.0), 0.5)  # coming back
+        return None
+    evs = hand_run(path)
+    assert [g for _, g in evs] == ["swipe_left"], evs
+    mirrored = hand_run(path, cfg=HandConfig(mirrored=True))
+    assert [g for _, g in mirrored] == ["swipe_right"]
+
+
+def test_flicks():
+    up = hand_run(lambda s: (0.5, 0.7 - 1.0 * (s - 1)) if 1 <= s < 1.3 else None)
+    assert [g for _, g in up] == ["flick_up"]
+
+
+def test_slow_or_closed_hand_moves_are_not_swipes():
+    slow = hand_run(lambda s: (0.2 + 0.15 * s, 0.5))
+    assert slow == []
+    fist = hand_run(lambda s: (0.3 + 0.8 * (s - 0.5), 0.5) if 0.5 <= s < 1.0 else None, open_=False)
+    assert fist == []
+
+
+def test_held_thumb_up():
+    evs = hand_run(lambda s: (0.5, 0.5), gesture="Thumb_Up")
+    assert [g for _, g in evs] == ["thumb_up"]
+
+
+def test_palm_sample_open_vs_fist():
+    # wrist at bottom, MCPs above it, tips further up (open) or curled near MCPs (fist)
+    lm = [(0.5, 0.9)] + [(0.5, 0.9)] * 20
+    for mcp in (5, 9, 13, 17):
+        lm[mcp] = (0.4 + 0.05 * (mcp // 4), 0.7)
+    open_ = list(lm)
+    fist = list(lm)
+    for tip, mcp in ((8, 5), (12, 9), (16, 13), (20, 17)):
+        open_[tip] = (lm[mcp][0], 0.45)
+        fist[tip] = (lm[mcp][0], 0.75)
+    assert palm_sample(0, open_).open is True
+    assert palm_sample(0, fist).open is False

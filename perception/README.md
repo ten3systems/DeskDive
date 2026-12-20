@@ -84,6 +84,7 @@ still written (`"truncated": true` on its event).
 | `gaze` (30 Hz, `--gaze-hz`) | `x`, `y`, `valid` |
 | `expression` (sticky) | `state` (`neutral`, `no face`, `smiling`, `brows down`, ...), `groups` (robust z), `reading`, `confidence`, `talking` |
 | `heartbeat` | `gate` (every 250 ms) |
+| `gesture` | `gesture`, `intent` (or null), plus `dist`/`ms`/`score` |
 | `fixation` / `gaze_window` (sticky) | `x`, `y`, `window` / `window`, `x`, `y`, `source` |
 | `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `petals` [{id,label,rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
@@ -178,6 +179,29 @@ The live state (`expression` event) uses the same groups against an online basel
 resting face (60 s time constant, nearly frozen while a group is showing so a long smile
 isn't absorbed). Nothing for the first 8 s; a group must hold 300 ms to show and the state
 returns to neutral after 500 ms quiet. `--no-expression` turns it off.
+
+## Gestures (M6)
+
+Head gestures come from the face tracker's yaw/pitch, so they cost nothing extra. Hand gestures
+need `--hands`, which runs MediaPipe's Gesture Recognizer on every second webcam frame.
+
+| gesture | how | default intent |
+|---|---|---|
+| `nod` / `shake` | 3 quick legs of >= 6 / 8 deg (one glance or one nod is only 2), other axis steady; ignored while you're talking | none (report only) |
+| `swipe_left` / `swipe_right` | open hand moves >= 25% of the frame sideways in 400 ms; the return stroke is ignored for 1.5 s | `workspace_prev` / `workspace_next` |
+| `flick_up` / `flick_down` | hand moves >= 20% of the frame vertically in 300 ms | `scroll_up` / `scroll_down` |
+| `thumb_up` / `thumb_down` / `open_palm` | held still for 600 ms | none |
+
+Directions are yours, not the image's; pass `--mirrored` if your camera flips the picture.
+Override the map with `--gestures map.json` (`{"nod": "pause_resume", "shake": null}`); intents
+are the menu ids (`mute`, `pause_resume`, `stop`) plus the four above. A gesture never sends a
+free-text command and never answers a DeskDive Confirm.
+
+In DeskDive, `scroll_*` becomes a normal `scroll` action at the point you're looking at (5 wheel
+ticks), submitted through the Gate and the platform input backend, which on Wayland is the
+shared hands layer. `workspace_*` uses the compositor's own IPC: `niri msg action
+focus-workspace-down/up`, `hyprctl dispatch workspace e+1/e-1`, or `xdotool set_desktop
+--relative` on X11.
 
 ## DeskDive side (Rust, feature `perception`)
 

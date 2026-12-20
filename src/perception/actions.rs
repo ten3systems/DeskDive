@@ -5,16 +5,30 @@
 //! sent as a command, so it goes through the Brain and the local Gate/Confirm
 //! exactly like a spoken one. Nothing here injects input or approves a Confirm.
 //! "dictate" is handled inside ddperc (it opens the mic gate once).
+//!
+//! Gesture intents use the same table plus two more:
+//! - `scroll_up` / `scroll_down` are submitted as a DeskDive `scroll` action at
+//!   the point you're looking at, so they pass the Gate and the platform input
+//!   backend (the shared hands layer on Wayland) like any other action.
+//! - `workspace_next` / `workspace_prev` ask the compositor over its own IPC
+//!   (niri, Hyprland) or EWMH on X11. That is not input injection.
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{PerceptionEvent, PerceptionHandle};
-use crate::control::{ControlHandle, SessionState};
+use crate::control::{Action, ControlHandle, Envelope, SessionState, Update};
+use crate::desktop::{CaptureRequest, NormPoint};
+use crate::models::Target;
+
+/// Wheel ticks per flick (positive scrolls up, as in DeskDive's scroll action).
+const SCROLL_TICKS: i32 = 5;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MenuAction {
     ToggleMute,
     PauseResume,
     Stop,
+    Scroll(i32),
+    Workspace(i32),
     Command(String),
     /// Handled by ddperc, or unknown: nothing to do here.
     None,
@@ -28,8 +42,114 @@ pub(super) fn action_for(id: &str, command: Option<&str>) -> MenuAction {
         "mute" => MenuAction::ToggleMute,
         "pause_resume" => MenuAction::PauseResume,
         "stop" => MenuAction::Stop,
+        "scroll_up" => MenuAction::Scroll(SCROLL_TICKS),
+        "scroll_down" => MenuAction::Scroll(-SCROLL_TICKS),
+        "workspace_next" => MenuAction::Workspace(1),
+        "workspace_prev" => MenuAction::Workspace(-1),
         _ => MenuAction::None,
     }
+}
+
+/// Compositor command that moves `dir` workspaces, for the running session.
+pub(super) fn workspace_command(
+    dir: i32,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    let v = |s: &[&str]| Some(s.iter().map(|x| x.to_string()).collect());
+    if env("NIRI_SOCKET").is_some() {
+        // niri workspaces stack vertically: "next" is down.
+        return v(&[
+            "niri",
+            "msg",
+            "action",
+            if dir > 0 {
+                "focus-workspace-down"
+            } else {
+                "focus-workspace-up"
+            },
+        ]);
+    }
+    if env("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        return v(&[
+            "hyprctl",
+            "dispatch",
+            "workspace",
+            if dir > 0 { "e+1" } else { "e-1" },
+        ]);
+    }
+    if env("WAYLAND_DISPLAY").is_none() && env("DISPLAY").is_some() {
+        return v(&[
+            "xdotool",
+            "set_desktop",
+            "--relative",
+            "--",
+            if dir > 0 { "1" } else { "-1" },
+        ]);
+    }
+    None
+}
+
+async fn switch_workspace(dir: i32) -> Result<(), String> {
+    let Some(cmd) = workspace_command(dir, |k| std::env::var(k).ok()) else {
+        return Err("no supported compositor (niri, Hyprland or X11) detected".into());
+    };
+    let status = tokio::process::Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .await
+        .map_err(|e| format!("{}: {e}", cmd[0]))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} exited with {status}", cmd.join(" ")))
+    }
+}
+
+/// Map a desktop point (from ddperc) into an observation's normalised space.
+pub(super) fn norm_in(bounds: &crate::desktop::Rect, x: f64, y: f64) -> Option<NormPoint> {
+    let nx = (x - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
+    let ny = (y - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
+    ((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny)).then_some(NormPoint { x: nx, y: ny })
+}
+
+/// Scroll where you're looking (or the centre), through DeskDive's Gate.
+async fn scroll(
+    control: &ControlHandle,
+    perception: &PerceptionHandle,
+    delta: i32,
+) -> Result<(), String> {
+    let obs = control
+        .observe(CaptureRequest::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let target = perception
+        .gaze()
+        .filter(|g| g.at.elapsed() <= std::time::Duration::from_secs(3))
+        .and_then(|g| norm_in(&obs.bounds, g.x, g.y))
+        .unwrap_or(NormPoint { x: 0.5, y: 0.5 });
+    let status = control.status().await.map_err(|e| e.to_string())?;
+    let envelope = Envelope {
+        session_id: status.session_id,
+        generation_id: status.generation_id,
+        scene_revision: status.scene_revision,
+        command_id: format!("perception-{}", status.next_seq),
+        seq: status.next_seq,
+        observation_id: Some(obs.observation_id),
+    };
+    let result = control
+        .submit(
+            envelope,
+            Update::Ready(Action::Scroll {
+                target: Target::Point(target),
+                delta,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::debug!("Perception scroll {delta}: {result:?}");
+    Ok(())
 }
 
 /// Run until the perception client stops.
@@ -42,11 +162,21 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
-            let PerceptionEvent::MenuSelect { id, command, .. } = ev else {
-                continue;
+            let (id, action) = match ev {
+                PerceptionEvent::MenuSelect { id, command, .. } => {
+                    let action = action_for(&id, command.as_deref());
+                    (id, action)
+                }
+                // A gesture acts only through its mapped intent; plain commands
+                // are not accepted from gestures.
+                PerceptionEvent::Gesture {
+                    gesture,
+                    intent: Some(intent),
+                    ..
+                } => (format!("{gesture}:{intent}"), action_for(&intent, None)),
+                _ => continue,
             };
-            let action = action_for(&id, command.as_deref());
-            tracing::info!("Perception menu: {id} -> {action:?}");
+            tracing::info!("Perception: {id} -> {action:?}");
             let result = match action {
                 // Read the real state each time: the tray or panel may have
                 // changed it since the last petal pick.
@@ -60,6 +190,18 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     Err(e) => Err(e),
                 },
                 MenuAction::Stop => control.stop().await,
+                MenuAction::Scroll(delta) => {
+                    if let Err(e) = scroll(&control, &perception, delta).await {
+                        tracing::warn!("Perception scroll failed: {e}");
+                    }
+                    Ok(())
+                }
+                MenuAction::Workspace(dir) => {
+                    if let Err(e) = switch_workspace(dir).await {
+                        tracing::warn!("Perception workspace switch failed: {e}");
+                    }
+                    Ok(())
+                }
                 MenuAction::Command(text) => control.command(text).await,
                 MenuAction::None => Ok(()),
             };
@@ -86,5 +228,49 @@ mod tests {
         );
         assert_eq!(action_for("mute", Some("   ")), MenuAction::ToggleMute);
         assert_eq!(action_for("anything", None), MenuAction::None);
+        assert_eq!(
+            action_for("scroll_down", None),
+            MenuAction::Scroll(-SCROLL_TICKS)
+        );
+        assert_eq!(
+            action_for("workspace_prev", None),
+            MenuAction::Workspace(-1)
+        );
+    }
+
+    #[test]
+    fn workspace_commands_per_compositor() {
+        let env =
+            |set: &'static [&'static str]| move |k: &str| set.contains(&k).then(|| "x".to_string());
+        assert_eq!(
+            workspace_command(1, env(&["NIRI_SOCKET", "WAYLAND_DISPLAY"]))
+                .unwrap()
+                .join(" "),
+            "niri msg action focus-workspace-down"
+        );
+        assert_eq!(
+            workspace_command(-1, env(&["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY"]))
+                .unwrap()
+                .join(" "),
+            "hyprctl dispatch workspace e-1"
+        );
+        assert_eq!(
+            workspace_command(1, env(&["DISPLAY"])).unwrap().join(" "),
+            "xdotool set_desktop --relative -- 1"
+        );
+        assert_eq!(workspace_command(1, env(&["WAYLAND_DISPLAY"])), None);
+    }
+
+    #[test]
+    fn gaze_point_normalised_into_observation() {
+        let b = crate::desktop::Rect {
+            x: 2560,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        let p = norm_in(&b, 3840.0, 720.0).unwrap();
+        assert!((p.x - 0.5).abs() < 1e-9 && (p.y - 0.5).abs() < 1e-9);
+        assert!(norm_in(&b, 100.0, 720.0).is_none());
     }
 }

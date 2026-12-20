@@ -121,6 +121,14 @@ pub enum PerceptionEvent {
         #[serde(default)]
         talking: bool,
     },
+    /// A head or hand gesture. `intent` is what ddperc's map says it means
+    /// (None = report only).
+    Gesture {
+        t: i64,
+        gesture: String,
+        #[serde(default)]
+        intent: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -163,6 +171,12 @@ mod tests {
             Some(PerceptionEvent::Other)
         );
         assert_eq!(PerceptionEvent::parse("not json"), None);
+        let gs = PerceptionEvent::parse(
+            r#"{"t":8,"type":"gesture","gesture":"swipe_left","intent":"workspace_prev","dist":0.3}"#,
+        );
+        assert!(
+            matches!(gs, Some(PerceptionEvent::Gesture { gesture, intent: Some(i), .. }) if gesture == "swipe_left" && i == "workspace_prev")
+        );
         let x = PerceptionEvent::parse(
             r#"{"t":7,"type":"expression","state":"brows down","groups":{"brow_down":4.2},"reading":"concentrating","confidence":0.55,"talking":false}"#,
         );
