@@ -241,7 +241,8 @@ fn is_window_id(id: &str) -> bool {
 }
 
 /// Pause while the screen is locked, so no input reaches the lock screen, and
-/// resume at unlock if the pause was ours. ddperc says when; before resuming,
+/// resume at unlock only if DeskDive was idle when it locked (a task cut off
+/// by the lock stays paused for you to look at). ddperc says when; before resuming,
 /// DeskDive asks the desktop itself, so the sidecar can't undo a pause.
 pub fn spawn_lock_pause(perception: &PerceptionHandle, control: ControlHandle) {
     let mut sleep = perception.sleep_state();
@@ -267,8 +268,8 @@ pub fn spawn_lock_pause(perception: &PerceptionHandle, control: ControlHandle) {
                         }
                     }
                     Ok(SessionState::Paused) => Ok(()),
-                    Ok(_) if locked => {
-                        ours = true;
+                    Ok(state) if locked => {
+                        ours = idle_before_lock(state);
                         tracing::info!("Perception: screen locked, pausing");
                         control.pause().await
                     }
@@ -287,6 +288,11 @@ pub fn spawn_lock_pause(perception: &PerceptionHandle, control: ControlHandle) {
             }
         }
     });
+}
+
+/// Only a DeskDive that was doing nothing may carry on by itself after an unlock.
+fn idle_before_lock(state: SessionState) -> bool {
+    matches!(state, SessionState::Ready | SessionState::Listening)
 }
 
 /// Ask the desktop's lock service (the same two ddperc follows).
@@ -439,6 +445,14 @@ mod tests {
         assert_eq!(clamp_ticks(i32::MAX), MAX_SCROLL_TICKS);
         assert_eq!(clamp_ticks(i32::MIN), -MAX_SCROLL_TICKS);
         assert_eq!(clamp_ticks(-3), -3);
+    }
+
+    #[test]
+    fn only_an_idle_session_resumes_after_unlock() {
+        assert!(idle_before_lock(SessionState::Ready));
+        assert!(idle_before_lock(SessionState::Listening));
+        assert!(!idle_before_lock(SessionState::Running));
+        assert!(!idle_before_lock(SessionState::Reviewing));
     }
 
     #[test]

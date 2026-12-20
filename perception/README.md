@@ -201,7 +201,9 @@ It goes to sleep:
 - when the screen locks (GNOME, or a desktop with `org.freedesktop.ScreenSaver`). Nothing wakes
   it behind the lock. Unlocking wakes it if the lock or being away put it to sleep; a sleep
   you asked for lasts. DeskDive pauses while the screen is locked, and resumes at unlock only
-  if it paused for the lock and the desktop itself says it's unlocked.
+  if it was idle when it locked, paused for the lock, and the desktop itself says it's
+  unlocked; a task the lock cut off stays paused. niri and Hyprland send no lock signal
+  yet (swaylock/hyprlock), so there it doesn't sleep on lock.
 
 It wakes from Super+Escape (on X11 ddperc takes the key itself; on Wayland bind a key to
 `ddperc-sleep`, which switches it either way), or when your face is there and you look at the

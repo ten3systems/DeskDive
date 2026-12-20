@@ -329,6 +329,9 @@ pub(super) fn requires_review(update: &Update) -> bool {
             // A lone super/win opens the launcher; alt+f2 the run dialog;
             // ctrl+alt+t a terminal. Each is the first step of "type a command".
             (keys.len() == 1 && launcher(keys[0]))
+                // super+escape wakes the perception sidecar: only the person may.
+                || (keys.iter().any(|k| launcher(k))
+                    && keys.iter().any(|k| matches!(*k, "escape" | "esc")))
                 || (keys.contains(&"alt") && keys.contains(&"f2"))
                 || (keys.contains(&"ctrl") && keys.contains(&"alt") && keys.contains(&"t"))
                 || keys.iter().any(|key| {
@@ -583,10 +586,17 @@ mod tests {
             &["win"],
             &["alt", "F2"],
             &["ctrl", "alt", "t"],
+            &["super", "Escape"],
+            &["win", "esc"],
         ] {
             assert!(requires_review(&key(chord)), "{chord:?}");
         }
-        for chord in [&["super", "pagedown"][..], &["ctrl", "c"], &["tab"]] {
+        for chord in [
+            &["super", "pagedown"][..],
+            &["ctrl", "c"],
+            &["tab"],
+            &["escape"],
+        ] {
             assert!(!requires_review(&key(chord)), "{chord:?}");
         }
     }
