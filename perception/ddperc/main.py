@@ -174,6 +174,11 @@ def main(argv: list[str] | None = None) -> None:
             hand = face.latest_hand
             if hand_g and hand and hand[0] != last_hand_t:
                 last_hand_t = hand[0]
+                if flog:
+                    hs = hand[1]
+                    flog.write(json.dumps({"kind": "hand", "t": hand[0], "hand": None if hs is None else {
+                        "x": round(hs.x, 4), "y": round(hs.y, 4), "open": hs.open, "gesture": hs.gesture,
+                        "score": round(hs.score, 3)}, "talking": gate.talking_recently(hand[0])}) + "\n")
                 gev = hand_g.push(hand[0], hand[1], suppressed=gate.talking_recently(hand[0]))
                 if gev:
                     bus.emit("gesture", gesture=gev.gesture, intent=intents.get(gev.gesture), **gev.detail)

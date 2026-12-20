@@ -471,3 +471,20 @@ def test_talking_recently_needs_an_open_jaw():
     simulate(g, 6000, talking(3000, 4000), lambda t: False)
     assert g.talking_recently(5000)
     assert not g.talking_recently(6000)
+
+
+def test_dictate_brief_face_loss_does_not_count_as_you():
+    from ddperc.intent import FaceSignals
+    g = MicGate()
+    g.dictate(0)
+    evs = []
+    for t in range(0, 8000, 30):
+        if t % 90 == 0:
+            present = not (2000 <= t < 2600)  # 0.6 s dropout
+            ev = g.on_face(FaceSignals(t, {"jawOpen": 0.0, "mouthClose": 1.0} if present else {}, 0.0, 0.0, present))
+            if ev:
+                evs.append((t, ev.state, ev.reason))
+        ev = g.on_vad(t, True)  # podcast throughout
+        if ev:
+            evs.append((t, ev.state, ev.reason))
+    assert [(s, r) for _, s, r in evs] == [(Gate.CLOSED, "dictate_timeout")], evs

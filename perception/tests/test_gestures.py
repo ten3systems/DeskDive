@@ -78,8 +78,18 @@ def test_swipes_and_return_stroke_ignored():
 
 
 def test_flicks():
-    up = hand_run(lambda s: (0.5, 0.7 - 1.0 * (s - 1)) if 1 <= s < 1.3 else None)
+    # hand raised and still from 0.5 s, then flicks up at 1 s
+    up = hand_run(lambda s: None if s < 0.5 else (0.5, 0.7) if s < 1 else (0.5, 0.7 - 1.0 * (s - 1)) if s < 1.3 else None)
     assert [g for _, g in up] == ["flick_up"]
+
+
+def test_hand_entering_or_leaving_is_not_a_flick():
+    # appears at the top and drops straight in
+    enter = hand_run(lambda s: (0.5, 0.1 + 1.0 * (s - 1)) if 1 <= s < 1.4 else None)
+    assert enter == []
+    # raised for a while, then drops out of the bottom of the frame
+    leave = hand_run(lambda s: None if s < 0.5 else (0.5, 0.6) if s < 1.5 else (0.5, 0.6 + 1.2 * (s - 1.5)) if s < 1.85 else None)
+    assert leave == []
 
 
 def test_slow_or_closed_hand_moves_are_not_swipes():

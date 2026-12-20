@@ -55,6 +55,7 @@ class IntentConfig:
     verify_jaw: float = 0.08  # sweep on TURBO mic-215843 + mic-220524: 0.07-0.09 -> 0 false, 8/8 phrases
     verify_ms: int = 700
     dictate_wait_ms: int = 5000  # one-shot dictation closes if no speech starts by then
+    face_gone_ms: int = 1000  # face missing this long before dictation stops checking the mouth
     dictate_max_ms: int = 30000  # hard cap on one dictation, whatever is audible
 
 
@@ -114,6 +115,7 @@ class MicGate:
         self._dictate_peak_jaw = 0.0
         self._last_talk_ms = -10**9  # mouth motion with the jaw actually open
         self._face_present = False
+        self._last_face_ms = -10**9
         self._prev_blend: Optional[Mapping[str, float]] = None
         self._last_mouth_ms = -10**9
         self.motion = 0.0
@@ -163,11 +165,16 @@ class MicGate:
         Before a dictation has heard you, the jaw must also have opened to
         verify_jaw since the pick: small mouth motion alone is too common
         (TURBO: 32 of 39 podcast-only replays closed early without this)."""
-        if self._dictate and not self._face_present:
+        if self._dictate and self._face_gone(t_ms):
             return True
         if self._dictate and not self._dictate_heard and self._dictate_peak_jaw < self.cfg.verify_jaw:
             return False
         return self.mouth_active(t_ms)
+
+    def _face_gone(self, t_ms: int) -> bool:
+        """No face for a while, not a dropped frame or two: a brief loss during
+        a podcast counted it as your speech in 4 of 39 TURBO replays."""
+        return not self._face_present and t_ms - self._last_face_ms > self.cfg.face_gone_ms
 
     def talking_recently(self, t_ms: int, within_ms: int = 1500) -> bool:
         """You've been talking lately, so gestures are ignored. Only mouth motion
@@ -192,6 +199,8 @@ class MicGate:
 
     def on_face(self, f: FaceSignals) -> Optional[GateEvent]:
         self._face_present = f.present
+        if f.present:
+            self._last_face_ms = f.t_ms
         capped = self._dictate_capped(f.t_ms)
         if capped:
             return capped

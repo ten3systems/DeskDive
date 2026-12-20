@@ -196,6 +196,11 @@ class HandConfig:
     swipe_ms: int = 400
     flick_dist: float = 0.20
     flick_ms: int = 300
+    # Hands entering at the top or leaving at the bottom of the frame looked like
+    # flicks in a TURBO meeting replay: a flick needs the hand visible this long
+    # first, and neither end of the move in the bottom strip.
+    flick_settled_ms: int = 400
+    flick_max_y: float = 0.85
     straightness: float = 0.5    # off-axis travel must be under this x on-axis travel
     refractory_ms: int = 900
     return_block_ms: int = 1500  # ignore the opposite direction this long (the hand coming back)
@@ -212,6 +217,7 @@ class HandGestures:
     def __init__(self, cfg: HandConfig | None = None):
         self.cfg = cfg or HandConfig()
         self._hist: deque[HandSample] = deque()
+        self._visible_since: Optional[int] = None
         self._last_fire = -10**9
         self._last_kind = ""
         self._hold_name = ""
@@ -221,9 +227,13 @@ class HandGestures:
     def push(self, t_ms: int, s: Optional[HandSample], suppressed: bool = False) -> Optional[GestureEvent]:
         """suppressed: you're talking, and people move their hands when they talk."""
         if s is None or suppressed:
+            if s is None:
+                self._visible_since = None
             self._hist.clear()
             self._hold_name, self._hold_fired = "", False
             return None
+        if self._visible_since is None:
+            self._visible_since = t_ms
         self._hist.append(s)
         while self._hist and t_ms - self._hist[0].t_ms > max(self.cfg.swipe_ms, self.cfg.flick_ms):
             self._hist.popleft()
@@ -252,7 +262,9 @@ class HandGestures:
                 if not self._blocked(t_ms, kind):
                     return self._fire(t_ms, kind, dist=round(abs(dx), 2), ms=dt)
                 return None
-            if dt <= c.flick_ms and abs(dy) >= c.flick_dist and abs(dx) <= c.straightness * abs(dy):
+            if (dt <= c.flick_ms and abs(dy) >= c.flick_dist and abs(dx) <= c.straightness * abs(dy)
+                    and old.t_ms - (self._visible_since or old.t_ms) >= c.flick_settled_ms
+                    and max(old.y, s.y) <= c.flick_max_y):
                 kind = "flick_up" if dy < 0 else "flick_down"
                 if not self._blocked(t_ms, kind):
                     return self._fire(t_ms, kind, dist=round(abs(dy), 2), ms=dt)

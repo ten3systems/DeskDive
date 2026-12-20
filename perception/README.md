@@ -189,7 +189,7 @@ need `--hands`, which runs MediaPipe's Gesture Recognizer on every second webcam
 |---|---|---|
 | `nod` / `shake` | 3 quick legs of >= 6 / 8 deg (one glance or one nod is only 2), other axis steady; ignored while you're talking | none (report only) |
 | `swipe_left` / `swipe_right` | open hand moves >= 25% of the frame sideways in 400 ms; the return stroke is ignored for 1.5 s | `workspace_prev` / `workspace_next` |
-| `flick_up` / `flick_down` | hand moves >= 20% of the frame vertically in 300 ms | `scroll_up` / `scroll_down` |
+| `flick_up` / `flick_down` | hand moves >= 20% of the frame vertically in 300 ms, after being visible 400 ms, not in the bottom 15% of the frame | `scroll_up` / `scroll_down` |
 | `thumb_up` / `thumb_down` / `open_palm` | held still for 600 ms | none |
 
 Directions are yours, not the image's; pass `--mirrored` if your camera flips the picture.
