@@ -11,6 +11,7 @@ import math
 import os
 from collections import deque
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Optional, Protocol
 
 
@@ -284,6 +285,41 @@ class Rect:
 
     def contains(self, px: float, py: float, pad: int = 0) -> bool:
         return self.x - pad <= px < self.x + self.w + pad and self.y - pad <= py < self.y + self.h + pad
+
+
+class LearnedOffset:
+    """Corrects the tracker's local offset from the things you pick by looking.
+
+    You were looking at the dot or petal that just fired, so the distance between
+    the gaze before it fired and its centre is the tracker's error there. The last
+    few picks correct gaze near them, fading with distance. On Dave's recordings
+    the median error fell from 60 to 39 px, and from 117 to 65 px in a short second
+    session. Starts from nothing each run: the offset changes with how you sit.
+    """
+
+    def __init__(self, reach_px: float = 600.0, keep: int = 5, window_ms: int = 400, max_px: float = 150.0):
+        self.reach, self.window_ms, self.max = reach_px, window_ms, max_px
+        self._picks: deque[tuple[float, float, float, float]] = deque(maxlen=keep)  # target centre, gaze minus target
+        self._recent: deque[GazeSample] = deque()
+
+    def __call__(self, s: GazeSample) -> GazeSample:
+        """Remember the raw sample and return it corrected."""
+        if not s.valid:
+            return s
+        self._recent.append(s)
+        while s.t_ms - self._recent[0].t_ms > self.window_ms:
+            self._recent.popleft()
+        w = [math.exp(-((s.x - x) ** 2 + (s.y - y) ** 2) / (2 * self.reach ** 2)) for x, y, _, _ in self._picks]
+        dx, dy = (sum(wi * p[k] for wi, p in zip(w, self._picks)) / (sum(w) + 1) for k in (2, 3))
+        return GazeSample(s.t_ms, s.x - dx, s.y - dy, True)
+
+    def learn(self, target: Rect) -> None:
+        """`target` was just picked by looking at it."""
+        if not self._recent:
+            return
+        x, y = target.x + target.w / 2, target.y + target.h / 2
+        dx, dy = median(s.x for s in self._recent) - x, median(s.y for s in self._recent) - y
+        self._picks.append((x, y, *(min(max(d, -self.max), self.max) for d in (dx, dy))))
 
 
 @dataclass

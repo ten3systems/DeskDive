@@ -670,3 +670,20 @@ def test_event_bus_hands_over_what_clients_send(tmp_path):
         got += bus.received()
     assert got == [{"type": "companion_move", "x": 1}, {"type": "b"}]
     bus.close()
+
+
+def test_offset_is_learned_from_picks_and_stays_local():
+    from ddperc.gaze import LearnedOffset
+    o = LearnedOffset()
+    dot = Rect(5000, 1280, 96, 96)  # centre 5048, 1328; the tracker reads 90 px too high there
+    for n in range(4):
+        for ms in range(0, 500, 10):
+            o(GazeSample(n * 1000 + ms, 5058, 1238))
+        o.learn(dot)
+    near, far = o(GazeSample(9000, 5058, 1238)), o(GazeSample(9010, 1000, 700))
+    assert abs(near.y - 1328) < 25 and abs(far.y - 700) < 1
+    for _ in range(9):  # something wildly off can't drag gaze away by more than the cap
+        o(GazeSample(9100, 3000, 200))
+        o.learn(dot)
+    assert abs(o(GazeSample(9200, 5048, 1328)).x - 5048) <= 150
+    assert not o(GazeSample(9300, 0, 0, valid=False)).valid

@@ -205,6 +205,7 @@ class RadialMenu:
         self._active_ms = 0  # opened, or last used a Settings item
         self._away_since: Optional[int] = None
         self._hover: dict[str, float] = {}
+        self.picked: Optional[Rect] = None  # petal picked by the last push
         self._came_from: Optional[Rect] = None  # petal that led to this page; looking there is not looking away
 
     @property
@@ -332,6 +333,7 @@ class RadialMenu:
         return [ask or self._show("main" if self.page == "settings" else "settings", t_ms, p)]
 
     def push(self, s: GazeSample) -> list[MenuEvent]:
+        self.picked = None
         if not self.is_open:
             return []
         out: list[MenuEvent] = []
@@ -341,6 +343,7 @@ class RadialMenu:
             waiting = p.target._fired
             progress, fired = p.target.push(s)
             if fired:
+                self.picked = p.rect
                 return self._picked(p, s.t_ms)
             if waiting:
                 continue

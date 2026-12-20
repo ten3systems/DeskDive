@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from .events import EventBus
-from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
+from .gaze import DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 from .menu import MenuConfig, RadialMenu, Settings
 from .windows import CachedLocator, detect as detect_windows
@@ -136,6 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
+    offset = LearnedOffset() if a.gaze in ("tobiifree", "talon") else None
     activation = companion.grown_to(a.activation_px)
     if a.dwell_ms is not None:
         settings.open_ms = a.dwell_ms
@@ -273,6 +274,8 @@ def main(argv: list[str] | None = None) -> None:
                 s = source.sample(now)
                 if s:
                     s = smooth(s)
+                    if offset:
+                        s = offset(s)
                     gaze_pt = s
                     started, ended = fix.push(s)
                     if ended:
@@ -290,7 +293,10 @@ def main(argv: list[str] | None = None) -> None:
                         last_gaze_emit = now
                         bus.emit("gaze", x=round(s.x), y=round(s.y), valid=s.valid)
                     if menu and menu.is_open:
-                        on_menu(menu.push(s))
+                        picks = menu.push(s)
+                        if offset and menu.picked:
+                            offset.learn(menu.picked)
+                        on_menu(picks)
                         continue_dwell = False
                     elif now - dragging < 2000:
                         continue_dwell = False
@@ -299,6 +305,8 @@ def main(argv: list[str] | None = None) -> None:
                     if continue_dwell:
                         progress, fired = dwell.push(s)
                         if fired:
+                            if offset:
+                                offset.learn(companion)
                             bus.emit("dwell", target=dwell.name)
                             if menu:
                                 on_menu([menu.open(now)])
