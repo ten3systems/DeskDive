@@ -28,7 +28,7 @@ def parse_rect(s: str) -> Rect:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="ddperc")
     ap.add_argument("--camera", default="0", help="index or device path")
-    ap.add_argument("--screen", default="1920x1080", help="WxH of the gaze coordinate space")
+    ap.add_argument("--screen", default="5120x1440", help="WxH of the gaze coordinate space (default: Dave's ultrawide desktop)")
     ap.add_argument("--gaze", choices=["head", "tobiifree", "talon", "mouse-x11", "none"], default="head")
     ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: bottom-right 96px)")
     ap.add_argument("--gaze-port", "--talon-port", dest="talon_port", type=int, default=47811, help="UDP port the tobiifree bridge or Talon script sends to")

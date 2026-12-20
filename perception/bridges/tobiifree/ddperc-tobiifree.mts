@@ -8,8 +8,8 @@
 // sent to 127.0.0.1:<port> (default 47811), one per tracker frame (~89 Hz).
 //
 // Run (tracker must not be held by Talon or another program):
-//   TOBIIFREE_DIR=~/Projects/prototypes/tobiifree npx tsx ddperc-tobiifree.ts \
-//     [--area 542,305,-271,10,0] [--port 47811] [--flip-y] [--stats]
+//   TOBIIFREE_DIR=~/Projects/prototypes/tobiifree npx tsx ddperc-tobiifree.mts \
+//     [--area 1084,305,-542,10,0] [--port 47811] [--flip-y] [--stats]
 //
 // --area is the display area in mm, tracker-relative: w,h,ox,oy,z where
 // (ox,oy) is the bottom-left corner. It is set on EVERY start, because the
@@ -31,7 +31,7 @@ function arg(name: string, def?: string): string | undefined {
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
 const port = Number(arg('port', '47811'));
-const [w, h, ox, oy, z] = (arg('area', '542,305,-271,10,0') as string).split(',').map(Number);
+const [w, h, ox, oy, z] = (arg('area', '1084,305,-542,10,0') as string).split(',').map(Number);
 const area: DisplayRect = { w, h, ox, oy, z };
 const flipY = flag('flip-y');
 const showStats = flag('stats');

@@ -72,7 +72,7 @@ still written (`"truncated": true` on its event).
 
 **Via tobiifree (preferred, no Talon).** `bridges/tobiifree/` is a small GPL-3.0 relay
 around the tobiifree SDK, run as its own process. It sets the display area on every
-start and streams normalised gaze over UDP: `npx tsx bridges/tobiifree/ddperc-tobiifree.ts --stats`,
+start and streams normalised gaze over UDP: `npx tsx bridges/tobiifree/ddperc-tobiifree.mts --stats`,
 then `ddperc --gaze tobiifree --preview`. See its README for `--area` and `--flip-y`.
 
 `scripts/tobii-check.sh` checks USB enumeration, kernel messages, udev rules, any
