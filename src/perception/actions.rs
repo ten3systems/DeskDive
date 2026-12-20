@@ -307,8 +307,16 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     Ok(s) => control.set_muted(!s.muted).await,
                     Err(e) => Err(e),
                 },
+                // Pause only: a pause is often a physical takeover (grabbing
+                // the mouse), and a gaze dwell must not undo it. Resume stays
+                // on the tray, keyboard or a spoken request.
                 MenuAction::PauseResume => match control.status().await {
-                    Ok(s) if s.state == SessionState::Paused => control.resume().await,
+                    Ok(s) if s.state == SessionState::Paused => {
+                        tracing::info!(
+                            "Perception: already paused; resume from the tray, keyboard or by voice."
+                        );
+                        Ok(())
+                    }
                     Ok(_) => control.pause().await,
                     Err(e) => Err(e),
                 },
