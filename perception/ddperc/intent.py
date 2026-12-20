@@ -111,6 +111,8 @@ class MicGate:
         self._dictate = False  # one-shot open from the menu; ends on normal silence
         self._dictate_heard = False
         self._dictate_start_ms = 0
+        self._dictate_peak_jaw = 0.0
+        self._last_talk_ms = -10**9  # mouth motion with the jaw actually open
         self._face_present = False
         self._prev_blend: Optional[Mapping[str, float]] = None
         self._last_mouth_ms = -10**9
@@ -142,6 +144,7 @@ class MicGate:
             return None
         self._dictate, self._dictate_heard = True, False
         self._dictate_start_ms = t_ms
+        self._dictate_peak_jaw = 0.0
         if self.state in (Gate.OPEN, Gate.HOLD):
             return None
         self._last_speech_ms = t_ms
@@ -156,12 +159,21 @@ class MicGate:
 
     def _own_speech(self, t_ms: int) -> bool:
         """Speech that is attributable to you: your mouth is moving, or you're
-        dictating out of the camera's view (bounded by dictate_max_ms)."""
-        return self.mouth_active(t_ms) or (self._dictate and not self._face_present)
+        dictating out of the camera's view (bounded by dictate_max_ms).
+        Before a dictation has heard you, the jaw must also have opened to
+        verify_jaw since the pick: small mouth motion alone is too common
+        (TURBO: 32 of 39 podcast-only replays closed early without this)."""
+        if self._dictate and not self._face_present:
+            return True
+        if self._dictate and not self._dictate_heard and self._dictate_peak_jaw < self.cfg.verify_jaw:
+            return False
+        return self.mouth_active(t_ms)
 
     def talking_recently(self, t_ms: int, within_ms: int = 1500) -> bool:
-        """You've been speaking or moving your mouth lately (gestures are ignored then)."""
-        return self.releasing or t_ms - self._last_mouth_ms <= within_ms
+        """You've been talking lately, so gestures are ignored. Only mouth motion
+        with the jaw open to verify_jaw counts: any small motion was true for
+        ~90% of silent frames on TURBO."""
+        return self.releasing or t_ms - self._last_talk_ms <= within_ms
 
     def _dictate_capped(self, t_ms: int) -> Optional[GateEvent]:
         if self._dictate and self.state != Gate.CLOSED and t_ms - self._dictate_start_ms > self.cfg.dictate_max_ms:
@@ -191,6 +203,10 @@ class MicGate:
         self._prev_blend = f.blend if f.present else None
         if self.motion >= self.cfg.mouth_motion_threshold:
             self._last_mouth_ms = f.t_ms
+            if f.blend.get("jawOpen", 0.0) >= self.cfg.verify_jaw:
+                self._last_talk_ms = f.t_ms
+        if self._dictate and f.present and f.t_ms >= self._dictate_start_ms:
+            self._dictate_peak_jaw = max(self._dictate_peak_jaw, f.blend.get("jawOpen", 0.0))
         a = self.cfg.ema_alpha
         self.score = a * s + (1 - a) * self.score
         if self.state == Gate.CLOSED and self.score >= self.cfg.arm_threshold:

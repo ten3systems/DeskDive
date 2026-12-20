@@ -452,3 +452,22 @@ def test_window_event_shape():
     from ddperc.windows import WindowInfo
     ev = WindowInfo("1", "kitty", "zsh", 1, 2, 3, 4, focused=True).to_event()
     assert ev == {"id": "1", "app": "kitty", "title": "zsh", "rect": [1, 2, 3, 4], "focused": True, "floating": False}
+
+
+def test_dictate_small_mouth_motion_is_not_your_speech():
+    import math
+    g = MicGate()
+    g.dictate(0)
+    # podcast audible, your mouth twitches (motion above threshold) but the jaw stays < 0.08
+    evs = simulate(g, 8000, lambda t: 0.03 + 0.03 * abs(math.sin(t / 60)), lambda t: True)
+    assert [(s, r) for _, s, r in evs] == [(Gate.CLOSED, "dictate_timeout")], evs
+
+
+def test_talking_recently_needs_an_open_jaw():
+    import math
+    g = MicGate()
+    simulate(g, 3000, lambda t: 0.03 + 0.03 * abs(math.sin(t / 60)), lambda t: False)
+    assert not g.talking_recently(3000)
+    simulate(g, 6000, talking(3000, 4000), lambda t: False)
+    assert g.talking_recently(5000)
+    assert not g.talking_recently(6000)
