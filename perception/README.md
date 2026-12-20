@@ -144,6 +144,31 @@ windows/workspaces/outputs`, needs the WindowLayout fields from niri 25.08+), X1
 stacking list). Floating windows win over tiled ones under the same point. `--no-windows`
 turns it off.
 
+## Reaction labelling (M4, suggest-only)
+
+Finds candidate facial reactions in a meeting recording and lets you approve, reject or relabel
+the first guess. Nothing acts on these labels yet; they are training data for a later model.
+
+```sh
+ddperc-reactions frames ~/Downloads/meeting.mp4          # stills with a pixel grid
+ddperc-reactions run ~/Downloads/meeting.mp4 --crop X,Y,W,H   # your tile: extract + segment + clips
+ddperc-reactions label --out ~/.cache/ddperc/reactions/meeting  # http://127.0.0.1:8765/
+```
+
+- `extract` runs Face Landmarker over the crop at 10 Hz and writes `features.jsonl` in the same
+  format as `ddperc --feature-log`, so `segment --features` also works on a live webcam log.
+- `segment` scores blendshape groups (smile, brow raise/down, eye wide, squint, lip press, frown,
+  sneer, brow asymmetry, look-away) against a rolling 60 s median/MAD baseline. A group counts
+  when it is 3 robust z above baseline for 200 ms; nearby spans merge into one moment. The
+  strongest 60 are kept, plus ~15% calm samples so "neutral" gets labels too. The first guess
+  is a fixed rule table in `reactions.propose`; confidence is lowered while you're talking.
+- Clips have no audio (the recording holds other people's voices). The label server binds
+  127.0.0.1 and refuses other Host/Origin headers. Keys: Enter right, X no reaction, 0 not me,
+  1-9/A/Q/W relabel, T own word, S skip, arrows to move. Labels append to `labels.jsonl`; the
+  last answer per moment wins.
+- Meet recordings follow the active speaker, so a fixed crop will sometimes hold someone else.
+  Mark those "not me"; they are excluded.
+
 ## DeskDive side (Rust, feature `perception`)
 
 ```sh

@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ddperc · reaction labels</title>
+<style>
+  :root { --bg:#111316; --panel:#1a1d21; --line:#2a2e34; --fg:#e6e8eb; --dim:#8b929b; --ok:#3fb27f; --bad:#d9534f; --acc:#5b9bd5; --warn:#d6a443; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; gap:16px; align-items:center; padding:10px 18px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  #progress { flex:1; height:6px; background:var(--line); border-radius:3px; overflow:hidden; }
+  #bar { height:100%; width:0; background:var(--ok); transition:width .2s; }
+  #count { color:var(--dim); font-variant-numeric:tabular-nums; }
+  main { display:grid; grid-template-columns: minmax(320px, 1fr) 380px; gap:18px; padding:18px; max-width:1200px; margin:auto; }
+  .video { background:#000; border-radius:8px; overflow:hidden; display:flex; justify-content:center; align-items:center; min-height:360px; position:relative; }
+  video { max-width:100%; max-height:70vh; display:block; }
+  #tick { position:absolute; left:0; bottom:0; height:4px; background:var(--warn); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .meta { color:var(--dim); font-size:12px; margin-bottom:8px; }
+  .guess { font-size:22px; font-weight:600; margin:2px 0 4px; }
+  .guess small { font-size:13px; color:var(--dim); font-weight:400; }
+  .groups { margin:10px 0 14px; }
+  .g { display:grid; grid-template-columns:90px 1fr 40px; gap:8px; align-items:center; font-size:12px; color:var(--dim); margin:3px 0; }
+  .g i { display:block; height:6px; background:var(--acc); border-radius:3px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+  button { background:#24282e; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:7px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  button kbd { color:var(--dim); font:11px ui-monospace, monospace; margin-left:6px; }
+  button.ok { border-color:var(--ok); }
+  button.bad { border-color:var(--bad); }
+  button.sel { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .verdict { margin-top:10px; font-size:13px; min-height:1.4em; }
+  .labels button { padding:5px 8px; font-size:13px; }
+  input[type=text] { background:#0d0f11; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; width:100%; }
+  .nav { display:flex; justify-content:space-between; color:var(--dim); font-size:12px; margin-top:12px; }
+  .strip { grid-column:1 / -1; display:flex; gap:3px; flex-wrap:wrap; }
+  .strip span { width:14px; height:14px; border-radius:3px; background:var(--line); cursor:pointer; }
+  .strip span.approve { background:var(--ok); } .strip span.reject, .strip span.not_me { background:var(--bad); }
+  .strip span.relabel { background:var(--acc); } .strip span.skip { background:#555; }
+  .strip span.cur { outline:2px solid var(--fg); }
+  .help { grid-column:1 / -1; color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Reaction labels <span id="src" style="color:var(--dim);font-weight:400"></span></h1>
+  <div id="progress"><div id="bar"></div></div>
+  <div id="count"></div>
+</header>
+<main>
+  <div>
+    <div class="video"><video id="v" autoplay loop muted playsinline></video><div id="tick"></div></div>
+  </div>
+  <div class="panel">
+    <div class="meta" id="meta"></div>
+    <div style="color:var(--dim);font-size:12px">First guess (suggestion only)</div>
+    <div class="guess" id="guess"></div>
+    <div class="groups" id="groups"></div>
+    <div class="row">
+      <button class="ok" id="b-approve">Right <kbd>Enter</kbd></button>
+      <button class="bad" id="b-reject">No reaction here <kbd>X</kbd></button>
+      <button class="bad" id="b-notme">Not me <kbd>0</kbd></button>
+      <button id="b-skip">Skip <kbd>S</kbd></button>
+    </div>
+    <div style="color:var(--dim);font-size:12px;margin-top:10px">Or it's actually…</div>
+    <div class="row labels" id="labels"></div>
+    <input type="text" id="custom" placeholder="Own word, then Enter  (T)" maxlength="40">
+    <input type="text" id="note" placeholder="Note (optional, N)" maxlength="500" style="margin-top:6px">
+    <div class="verdict" id="verdict"></div>
+    <div class="nav"><span>← back</span><span>Space replay</span><span>next →</span></div>
+  </div>
+  <div class="strip" id="strip"></div>
+  <div class="help">Labels stay on this machine (labels.jsonl next to the clips). The last answer for a moment wins, so you can go back and change one.</div>
+</main>
+<script>
+const KEYS = "123456789".split("").concat(["a","q","w"]);
+let data, idx = 0;
+const $ = id => document.getElementById(id);
+
+async function load() {
+  data = await (await fetch("/api/moments")).json();
+  $("src").textContent = "· " + data.source;
+  const lb = $("labels");
+  data.labels.forEach((l, i) => {
+    const b = document.createElement("button");
+    b.innerHTML = `${l}<kbd>${KEYS[i] || ""}</kbd>`;
+    b.onclick = () => send("relabel", l);
+    b.dataset.label = l;
+    lb.appendChild(b);
+  });
+  const first = data.moments.findIndex(m => !data.verdicts[m.id]);
+  show(first < 0 ? 0 : first);
+}
+
+function fmt(ms) { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+
+function show(i) {
+  idx = Math.max(0, Math.min(data.moments.length - 1, i));
+  const m = data.moments[idx];
+  const v = $("v");
+  v.src = `/clips/${m.id}.mp4`;
+  const len = m.clip_end_ms - m.clip_start_ms;
+  const tk = $("tick");
+  tk.style.left = (100 * (m.start_ms - m.clip_start_ms) / len) + "%";
+  tk.style.width = Math.max(1, 100 * (m.end_ms - m.start_ms) / len) + "%";
+  $("meta").textContent = `${m.id} · at ${fmt(m.peak_ms)} · ${m.kind}${m.talking ? " · talking" : ""}`;
+  $("guess").innerHTML = `${m.proposal} <small>${Math.round(m.confidence * 100)}%${m.alternatives.length ? " · or " + m.alternatives.join(", ") : ""}</small>`;
+  const max = Math.max(6, ...Object.values(m.groups));
+  $("groups").innerHTML = Object.entries(m.groups).map(([g, z]) =>
+    `<div class="g"><span>${g.replace("_", " ")}</span><i style="width:${100 * z / max}%"></i><span>z ${z.toFixed(1)}</span></div>`).join("") ||
+    `<div class="g"><span>calm sample</span></div>`;
+  const cur = data.verdicts[m.id];
+  $("note").value = cur && cur.note || "";
+  $("custom").value = "";
+  document.querySelectorAll(".labels button").forEach(b => b.classList.toggle("sel", !!(cur && cur.verdict === "relabel" && cur.label === b.dataset.label)));
+  $("verdict").textContent = cur ? `Saved: ${cur.verdict}${cur.label ? " → " + cur.label : ""}` : "";
+  render();
+}
+
+function render() {
+  const done = Object.values(data.verdicts).filter(v => v.verdict !== "skip").length;
+  $("count").textContent = `${done} / ${data.moments.length} labelled · goal 30`;
+  $("bar").style.width = (100 * Math.min(1, done / Math.max(1, Math.min(30, data.moments.length)))) + "%";
+  $("strip").innerHTML = data.moments.map((m, i) => {
+    const v = data.verdicts[m.id];
+    return `<span title="${m.id} ${m.proposal}" class="${v ? v.verdict : ""} ${i === idx ? "cur" : ""}" data-i="${i}"></span>`;
+  }).join("");
+}
+
+async function send(verdict, label) {
+  const m = data.moments[idx];
+  const r = await fetch("/api/label", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: m.id, verdict, label: label || null, note: $("note").value }) });
+  const j = await r.json();
+  if (!r.ok) { $("verdict").textContent = "Not saved: " + j.error; return; }
+  data.verdicts = j.verdicts;
+  show(idx + 1 < data.moments.length ? idx + 1 : idx);
+}
+
+$("b-approve").onclick = () => send("approve");
+$("b-reject").onclick = () => send("reject");
+$("b-notme").onclick = () => send("not_me");
+$("b-skip").onclick = () => send("skip");
+$("strip").onclick = e => { if (e.target.dataset.i) show(+e.target.dataset.i); };
+$("custom").addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.value.trim()) { send("relabel", e.target.value.trim()); e.target.blur(); }
+  if (e.key === "Escape") e.target.blur();
+  e.stopPropagation();
+});
+$("note").addEventListener("keydown", e => { if (e.key === "Escape" || e.key === "Enter") e.target.blur(); e.stopPropagation(); });
+
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "enter" || k === "y") send("approve");
+  else if (k === "x") send("reject");
+  else if (k === "0") send("not_me");
+  else if (k === "s") send("skip");
+  else if (k === "arrowright") show(idx + 1);
+  else if (k === "arrowleft") show(idx - 1);
+  else if (k === " ") { const v = $("v"); v.currentTime = 0; v.play(); }
+  else if (k === "t") $("custom").focus();
+  else if (k === "n") $("note").focus();
+  else if (KEYS.includes(k) && data.labels[KEYS.indexOf(k)]) send("relabel", data.labels[KEYS.indexOf(k)]);
+  else return;
+  e.preventDefault();
+});
+load();
+</script>
+</body>
+</html>

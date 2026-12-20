@@ -19,6 +19,7 @@ test = ["pytest>=8"]
 ddperc = "ddperc.main:main"
 ddperc-replay = "ddperc.replay:main"
 ddperc-overlay = "ddperc.overlay:main"
+ddperc-reactions = "ddperc.reactions_cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -26,3 +27,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["ddperc"]
+
+[tool.setuptools.package-data]
+ddperc = ["labeller.html"]
