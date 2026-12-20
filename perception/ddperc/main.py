@@ -15,7 +15,7 @@ from pathlib import Path
 from .events import EventBus
 from .gaze import DwellTarget, FixationDetector, HeadPointer, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
-from .menu import MenuConfig, RadialMenu
+from .menu import MenuConfig, RadialMenu, Timing
 from .windows import CachedLocator, detect as detect_windows
 
 TICK_S = 1 / 60
@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-menu", action="store_true", help="companion dwell only emits `dwell`, no fly-out")
     ap.add_argument("--no-windows", action="store_true", help="don't look up the window under each fixation")
     ap.add_argument("--gaze-hz", type=int, default=30, help="rate of `gaze` events for the overlay's gaze dot (0 = off)")
-    ap.add_argument("--dwell-ms", type=int, default=400)
+    ap.add_argument("--dwell-ms", type=int, help="time to look at the companion before the menu opens (default: the time set in the menu, else 900)")
+    ap.add_argument("--menu-timing", type=Path, default=Path.home() / ".config/ddperc/menu-timing.json", help="where the menu's Timing page saves its settings")
     ap.add_argument("--arm-threshold", type=float, default=IntentConfig.arm_threshold, help="speak-intent score that arms the mic gate")
     ap.add_argument("--verify-jaw", type=float, default=IntentConfig.verify_jaw,
                     help="jawOpen that must be reached within --verify-ms of speech before audio is released")
@@ -108,8 +109,13 @@ def main(argv: list[str] | None = None) -> None:
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
     activation = companion.grown_to(a.activation_px)
-    dwell = DwellTarget("companion", activation, dwell_ms=a.dwell_ms)
-    menu = None if a.no_menu else RadialMenu(MenuConfig.load(a.menu) if a.menu else MenuConfig(), activation, (sw, sh))
+    menu_cfg = MenuConfig.load(a.menu) if a.menu else MenuConfig()
+    timing = Timing(pick_ms=menu_cfg.petal_dwell_ms, path=a.menu_timing)
+    timing.restore()
+    if a.dwell_ms is not None:
+        timing.open_ms = a.dwell_ms
+    dwell = DwellTarget("companion", activation, dwell_ms=timing.open_ms)
+    menu = None if a.no_menu else RadialMenu(menu_cfg, activation, (sw, sh), timing)
     last_gaze_emit = 0
     win_src = None if a.no_windows else detect_windows()
     locator = CachedLocator(win_src) if win_src else None
@@ -211,12 +217,13 @@ def main(argv: list[str] | None = None) -> None:
                         bus.emit("gaze", x=round(s.x), y=round(s.y), valid=s.valid)
                     if menu and menu.is_open:
                         for mev in menu.push(s):
-                            if mev.type == "menu_close":
-                                bus.emit("menu_close", sticky="menu", **mev.fields)
+                            if mev.type in ("menu_open", "menu_close"):
+                                bus.emit(mev.type, sticky="menu", **mev.fields)
                             else:
                                 bus.emit(mev.type, **mev.fields)
                             if mev.type == "menu_select" and mev.fields["id"] == "dictate":
                                 on_gate(gate.dictate(now))
+                        dwell.dwell_ms = timing.open_ms
                         continue_dwell = False
                     else:
                         continue_dwell = True

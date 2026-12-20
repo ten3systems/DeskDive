@@ -7,6 +7,10 @@ screen centre, so a corner companion opens its menu into the screen.
   closed --(companion dwell)--> open --(petal dwell)--> select, closed
                                   |--(valid gaze away >= look_away_ms)--> closed
                                   |--(timeout_ms)--> closed
+
+Each item has two separate places: its label, near the companion, which can be
+read for as long as you like, and its petal further out, which is the only part
+that picks it. The last petal opens a Timing page that changes both dwell times.
 """
 from __future__ import annotations
 
@@ -38,6 +42,39 @@ class Petal:
     item: MenuItem
     rect: Rect
     target: DwellTarget
+    label_rect: Rect
+
+
+@dataclass
+class Timing:
+    """Dwell times the menu itself can change; saved to `path` when set."""
+
+    open_ms: int = 900  # look at the companion this long to open the menu
+    pick_ms: int = 900  # look at a petal this long to pick it
+    path: Optional[Path] = None
+
+    STEP_MS = 200
+    MIN_MS, MAX_MS = 300, 2500  # neither end can make the menu unusable
+
+    def restore(self) -> None:
+        """Use the saved times, if any; a missing or damaged file changes nothing."""
+        try:
+            saved = json.loads(self.path.read_text())
+            self.open_ms, self.pick_ms = (self._clamp(int(saved[k])) for k in ("open_ms", "pick_ms"))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def step(self, which: str, direction: int) -> None:
+        setattr(self, which, self._clamp(getattr(self, which) + direction * self.STEP_MS))
+        if self.path:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms}))
+            except OSError as e:
+                print(f"menu timing not saved: {e}")
+
+    def _clamp(self, ms: int) -> int:
+        return min(max(ms, self.MIN_MS), self.MAX_MS)
 
 
 @dataclass
@@ -46,15 +83,18 @@ class MenuConfig:
     radius: int = 300  # px from companion centre to petal centre
     petal: int = 190  # px square; ~40 mm on Dave's panel, above the tracker's edge error
     spread_deg: float = 140.0  # total fan angle
-    petal_dwell_ms: int = 450
+    label_w: int = 230
+    label_h: int = 44
+    label_gap: int = 80  # px between a label and any petal: tracker error (~12 mm) plus dwell padding
+    petal_dwell_ms: int = Timing.pick_ms
     look_away_ms: int = 700
-    timeout_ms: int = 8000
+    timeout_ms: int = 15000
 
     @classmethod
     def load(cls, path: Path) -> "MenuConfig":
         m = json.loads(path.read_text())
         items = [MenuItem(str(i["id"]), str(i.get("label", i["id"])), i.get("command")) for i in m.get("items", DEFAULT_ITEMS)]
-        kw = {k: m[k] for k in ("radius", "petal", "spread_deg", "petal_dwell_ms", "look_away_ms", "timeout_ms") if k in m}
+        kw = {k: m[k] for k in ("radius", "petal", "spread_deg", "label_w", "label_h", "label_gap", "petal_dwell_ms", "look_away_ms", "timeout_ms") if k in m}
         return cls(items=items, **kw)
 
 
@@ -76,40 +116,53 @@ def _on_screen_arc(cx: float, cy: float, r: float, half: float, screen: tuple[in
     return lo, hi
 
 
-def layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int]) -> list[tuple[MenuItem, Rect]]:
-    """Place petals on an arc around `anchor`, fanned towards the screen centre.
+def _gap(a: Rect, b: Rect) -> int:
+    """Clear space between two rects along the axis that separates them best (negative = overlap)."""
+    return max(b.x - (a.x + a.w), a.x - (b.x + b.w), b.y - (a.y + a.h), a.y - (b.y + b.h))
+
+
+def layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], items: Optional[list[MenuItem]] = None) -> list[tuple[MenuItem, Rect, Rect]]:
+    """Place (item, petal, label) on an arc around `anchor`, fanned towards the screen centre.
 
     Only angles where a whole petal fits on screen are used (so a corner
-    companion fans into the screen), and the radius grows until neighbouring
-    petals don't overlap.
+    companion fans into the screen). Labels sit between the companion and their
+    petal. The radius grows until petals don't overlap and every label is
+    `label_gap` clear of all petals.
     """
+    items = cfg.items if items is None else items
     sw, sh = screen
     cx, cy = anchor.x + anchor.w / 2, anchor.y + anchor.h / 2
     toward = math.atan2(sh / 2 - cy, sw / 2 - cx)
-    n = len(cfg.items)
+    n = len(items)
     half = cfg.petal / 2
     min_gap = cfg.petal * 1.42  # centre distance that keeps squares apart at any angle
+
+    def place(a: float, r: float, w: int, h: int) -> Rect:
+        x, y = cx + r * math.cos(a) - w / 2, cy + r * math.sin(a) - h / 2
+        return Rect(int(min(max(x, 0), sw - w)), int(min(max(y, 0), sh - h)), w, h)
+
     r = float(cfg.radius)
-    angles: list[float] = [toward]
-    for _ in range(40):
+    petals: list[Rect] = []
+    labels: list[Rect] = []
+    for _ in range(60):
         lo, hi = _on_screen_arc(cx, cy, r, half, screen, toward)
         span = min(hi - lo, math.radians(cfg.spread_deg))
         mid = min(max(toward, lo + span / 2), hi - span / 2)
-        if n == 1:
-            angles = [mid]
-            break
-        delta = span / (n - 1)
-        angles = [mid - span / 2 + delta * i for i in range(n)]
-        if 2 * r * math.sin(delta / 2) >= min_gap:
+        delta = span / (n - 1) if n > 1 else 0.0
+        angles = [mid - span / 2 + delta * i for i in range(n)] if n > 1 else [mid]
+        petals = [place(a, r, cfg.petal, cfg.petal) for a in angles]
+        labels, ok = [], n == 1 or 2 * r * math.sin(delta / 2) >= min_gap
+        for a in angles:
+            lr = r
+            while lr > 0 and any(_gap(place(a, lr, cfg.label_w, cfg.label_h), p) < cfg.label_gap for p in petals):
+                lr -= 10
+            label = place(a, lr, cfg.label_w, cfg.label_h)
+            ok = ok and lr > 0 and _gap(label, anchor) >= 0 and all(_gap(label, other) >= 8 for other in labels)
+            labels.append(label)
+        if ok:
             break
         r += 20
-    out = []
-    for item, a in zip(cfg.items, angles):
-        px, py = cx + r * math.cos(a), cy + r * math.sin(a)
-        x = int(min(max(px - half, 0), sw - cfg.petal))
-        y = int(min(max(py - half, 0), sh - cfg.petal))
-        out.append((item, Rect(x, y, cfg.petal, cfg.petal)))
-    return out
+    return list(zip(items, petals, labels))
 
 
 @dataclass
@@ -119,10 +172,16 @@ class MenuEvent:
 
 
 class RadialMenu:
-    def __init__(self, cfg: MenuConfig, anchor: Rect, screen: tuple[int, int]):
+    TIMING = MenuItem("timing", "Timing")
+    BACK = MenuItem("back", "Back")
+    STEPS = {"open_slower": ("open_ms", 1), "open_faster": ("open_ms", -1), "pick_slower": ("pick_ms", 1), "pick_faster": ("pick_ms", -1)}
+
+    def __init__(self, cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], timing: Optional[Timing] = None):
         self.cfg, self.anchor, self.screen = cfg, anchor, screen
+        self.timing = timing or Timing(pick_ms=cfg.petal_dwell_ms)
+        self.page = "main"
         self.petals: list[Petal] = []
-        self._opened_ms = 0
+        self._active_ms = 0  # opened, or last used a Timing item
         self._away_since: Optional[int] = None
         self._hover: dict[str, float] = {}
 
@@ -130,40 +189,69 @@ class RadialMenu:
     def is_open(self) -> bool:
         return bool(self.petals)
 
+    def _items(self) -> list[MenuItem]:
+        if self.page == "main":
+            return [*self.cfg.items, self.TIMING]
+        o, p = self.timing.open_ms / 1000, self.timing.pick_ms / 1000
+        return [MenuItem("open_slower", f"Open slower ({o:.1f} s)"), MenuItem("open_faster", f"Open faster ({o:.1f} s)"),
+                MenuItem("pick_slower", f"Pick slower ({p:.1f} s)"), MenuItem("pick_faster", f"Pick faster ({p:.1f} s)"), self.BACK]
+
     def open(self, t_ms: int) -> MenuEvent:
+        return self._show("main", t_ms)
+
+    def _show(self, page: str, t_ms: int, picked: Optional[Petal] = None) -> MenuEvent:
+        self.page = page
         self.petals = [
-            Petal(item, rect, DwellTarget(f"petal:{item.id}", rect, dwell_ms=self.cfg.petal_dwell_ms, pad=16))
-            for item, rect in layout(self.cfg, self.anchor, self.screen)
+            Petal(item, rect, DwellTarget(f"petal:{item.id}", rect, dwell_ms=self.timing.pick_ms, pad=16), label_rect)
+            for item, rect, label_rect in layout(self.cfg, self.anchor, self.screen, self._items())
         ]
-        self._opened_ms, self._away_since, self._hover = t_ms, None, {}
+        if picked:  # still being looked at: whatever is there now must be left before it can be picked
+            for p in self.petals:
+                p.target._fired = _gap(p.rect, picked.rect) < 2 * p.target.pad
+        self._active_ms, self._away_since, self._hover = t_ms, None, {}
         return MenuEvent("menu_open", {
+            "page": page,
             "anchor": [self.anchor.x, self.anchor.y, self.anchor.w, self.anchor.h],
-            "petals": [{"id": p.item.id, "label": p.item.label, "rect": [p.rect.x, p.rect.y, p.rect.w, p.rect.h]} for p in self.petals],
+            "petals": [{"id": p.item.id, "label": p.item.label, "rect": [p.rect.x, p.rect.y, p.rect.w, p.rect.h],
+                        "label_rect": [p.label_rect.x, p.label_rect.y, p.label_rect.w, p.label_rect.h]} for p in self.petals],
         })
 
     def close(self, reason: str) -> MenuEvent:
         self.petals = []
         return MenuEvent("menu_close", {"reason": reason})
 
+    def _picked(self, p: Petal, t_ms: int) -> list[MenuEvent]:
+        if self.page == "main" and p.item is self.TIMING:
+            return [self._show("timing", t_ms, p)]
+        if self.page == "timing":
+            if p.item is self.BACK:
+                return [self._show("main", t_ms, p)]
+            self.timing.step(*self.STEPS[p.item.id])
+            return [self._show("timing", t_ms, p)]
+        fields = {"id": p.item.id, "label": p.item.label}
+        if p.item.command:
+            fields["command"] = p.item.command
+        return [MenuEvent("menu_select", fields), self.close("selected")]
+
     def push(self, s: GazeSample) -> list[MenuEvent]:
         if not self.is_open:
             return []
         out: list[MenuEvent] = []
-        if s.t_ms - self._opened_ms > self.cfg.timeout_ms:
+        if s.t_ms - self._active_ms > self.cfg.timeout_ms:
             return [self.close("timeout")]
         for p in self.petals:
+            waiting = p.target._fired
             progress, fired = p.target.push(s)
             if fired:
-                fields = {"id": p.item.id, "label": p.item.label}
-                if p.item.command:
-                    fields["command"] = p.item.command
-                return [MenuEvent("menu_select", fields), self.close("selected")]
+                return self._picked(p, s.t_ms)
+            if waiting:
+                continue
             last = self._hover.get(p.item.id, 0.0)
             if (progress > 0 and abs(progress - last) >= 0.1) or (progress == 0 and last > 0):
                 self._hover[p.item.id] = progress
                 out.append(MenuEvent("menu_hover", {"id": p.item.id, "p": round(progress, 2)}))
         if s.valid:
-            near = self.anchor.contains(s.x, s.y, 40) or any(p.rect.contains(s.x, s.y, 40) for p in self.petals)
+            near = self.anchor.contains(s.x, s.y, 40) or any(r.contains(s.x, s.y, 40) for p in self.petals for r in (p.rect, p.label_rect))
             if near:
                 self._away_since = None
             elif self._away_since is None:

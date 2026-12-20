@@ -20,7 +20,7 @@ ddperc --preview --echo        # downloads the MediaPipe model on first run
 
 In the preview: look at screen centre and press `c` to calibrate the head pointer,
 `space` forces the mic gate open/closed, `q` quits. The orange box on the minimap is
-the companion (activation) target; hold your gaze on it for 400 ms to fire `dwell`.
+the companion (activation) target; hold your gaze on it for 900 ms to fire `dwell`.
 
 Watch events from another terminal:
 
@@ -86,7 +86,7 @@ still written (`"truncated": true` on its event).
 | `heartbeat` | `gate` (every 250 ms) |
 | `gesture` | `gesture`, `intent` (or null), plus `dist`/`ms`/`score` |
 | `fixation` / `gaze_window` (sticky) | `x`, `y`, `window` / `window`, `x`, `y`, `source` |
-| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `petals` [{id,label,rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
+| `menu_open` (sticky) / `menu_hover` / `menu_select` / `menu_close` | `page` (`main` or `timing`; re-sent when the page changes), `petals` [{id,label,rect,label_rect}] / `id`,`p` / `id`,`label`,`command`? / `reason` |
 | `dwell_progress`, `dwell`, `dwell_cancel`, `dwell_rearmed` | `target`, `p`. After `dwell` fires, it re-arms only once valid gaze has been outside the zone for 300 ms; blinks and lost-eye frames never count as leaving. |
 
 ## Tobii 4C
@@ -109,15 +109,23 @@ after 150 ms instead of jumping to the top-left corner.
 
 ## Radial menu and overlay
 
-Look at the companion for 400 ms and a fly-out menu opens, fanned into the screen.
-Look at a petal for 450 ms to pick it (a blink doesn't reset it); look away for 700 ms,
-or wait 8 s, to cancel. Default items: Dictate (opens the mic once, no face check, closes
+Look at the companion for 0.9 s and a fly-out menu opens, fanned into the screen. Each
+item has a label and, further out on a connecting line, a round petal. Reading a label
+never picks anything; look at its petal for 0.9 s to pick it (a blink doesn't reset it).
+Look away for 700 ms, or do nothing for 15 s, to cancel.
+
+The last item, Timing, opens a page that makes opening and picking slower or faster in
+0.2 s steps, from 0.3 to 2.5 s. One look is one step: look away from the petal and back for
+the next. Changes apply at once and are saved to `~/.config/ddperc/menu-timing.json`
+(`--menu-timing` to change). Saved times win over `petal_dwell_ms`; `--dwell-ms` wins over
+the saved opening time at start.
+ Default items: Dictate (opens the mic once, no face check, closes
 when you stop talking), Mute, Pause / resume, Stop. Custom items via `--menu menu.json`:
 
 ```json
 {"items": [{"id": "dictate", "label": "Dictate"},
            {"id": "notes", "label": "Notes", "command": "open my notes app"}],
- "petal": 190, "radius": 300, "petal_dwell_ms": 450}
+ "petal": 190, "radius": 300, "petal_dwell_ms": 900}
 ```
 
 An item with `command` is sent to DeskDive as a command, so it goes through the Brain and

@@ -347,11 +347,11 @@ def test_menu_petals_fan_into_screen_and_stay_on_it():
     anchor = Rect(4880, 1200, 240, 240)
     petals = layout(MenuConfig(), anchor, (5120, 1440))
     assert len(petals) == 4
-    for _, r in petals:
+    for _, r, _ in petals:
         assert 0 <= r.x and r.x + r.w <= 5120 and 0 <= r.y and r.y + r.h <= 1440
         assert r.x + r.w / 2 < anchor.x + anchor.w / 2 or r.y + r.h / 2 < anchor.y + anchor.h / 2
     # petals don't overlap each other
-    rs = [r for _, r in petals]
+    rs = [r for _, r, _ in petals]
     for i in range(len(rs)):
         for j in range(i + 1, len(rs)):
             a, b = rs[i], rs[j]
@@ -364,7 +364,7 @@ def test_menu_selects_by_petal_dwell_and_closes():
     p = ev.fields["petals"][2]
     cx, cy = p["rect"][0] + 95, p["rect"][1] + 95
     events = []
-    for t in range(0, 1000, 11):
+    for t in range(0, 1500, 11):
         events += m.push(GazeSample(t, cx, cy, valid=not (200 <= t < 330)))  # a blink mid-dwell
     types = [e.type for e in events]
     assert "menu_select" in types and types[-1] == "menu_close"
@@ -387,8 +387,53 @@ def test_menu_times_out():
     m.open(0)
     p = m.petals[0].rect
     # hover between petals near the anchor without settling anywhere
-    evs = [e for t in range(0, 9000, 50) for e in m.push(GazeSample(t, m.anchor.x + 10, m.anchor.y + 10))]
+    evs = [e for t in range(0, 16000, 50) for e in m.push(GazeSample(t, m.anchor.x + 10, m.anchor.y + 10))]
     assert evs[-1].fields.get("reason") == "timeout"
+
+
+def test_reading_any_label_never_picks_or_closes():
+    m = _menu()
+    labels = [p["label_rect"] for p in m.open(0).fields["petals"]]
+    for page in ("main", "timing"):
+        for x, y, w, h in labels:
+            for dx in (-57, w // 2, w + 57):  # tracker error of ~12 mm to either side
+                m._show(page, 0)
+                evs = [e for t in range(0, 5000, 11) for e in m.push(GazeSample(t, x + dx, y + h / 2))]
+                assert not [e for e in evs if e.type in ("menu_select", "menu_hover", "menu_open")]
+                if dx == w // 2:
+                    assert m.is_open
+
+
+def _look(m, pid, t, ms):
+    r = next(p.rect for p in m.petals if p.item.id == pid)
+    return [e for k in range(t, t + ms, 11) for e in m.push(GazeSample(k, r.x + r.w / 2, r.y + r.h / 2))], t + ms
+
+
+def test_timing_page_changes_saves_and_clamps(tmp_path):
+    from ddperc.menu import MenuConfig, RadialMenu, Timing
+    path = tmp_path / "cfg" / "timing.json"
+    m = RadialMenu(MenuConfig(), Rect(4928, 1208, 240, 240), (5120, 1440), Timing(path=path))
+    m.open(0)
+    evs, t = _look(m, "timing", 0, 3000)  # staying there after it opens picks nothing more
+    assert [e.type for e in evs if e.type != "menu_hover"] == ["menu_open"] and m.page == "timing"
+    evs, t = _look(m, "pick_slower", t, 3000)  # one step per look, however long
+    assert m.timing.pick_ms == 1100 and m.timing.open_ms == 900 and "1.1 s" in m.petals[2].item.label
+    for _ in range(6):
+        for k in range(t, t + 400, 11):
+            m.push(GazeSample(k, m.anchor.x + 120, m.anchor.y + 120))
+        _, t = _look(m, "open_faster", t + 400, 1300)
+    assert m.timing.open_ms == Timing.MIN_MS and m.is_open
+    again = Timing(path=path)
+    again.restore()
+    assert (again.open_ms, again.pick_ms) == (300, 1100)
+    path.write_text("broken")
+    fresh = Timing(path=path)
+    fresh.restore()
+    assert (fresh.open_ms, fresh.pick_ms) == (900, 900)
+    for k in range(t, t + 400, 11):
+        m.push(GazeSample(k, m.anchor.x + 120, m.anchor.y + 120))
+    evs, t = _look(m, "back", t + 400, 1300)
+    assert m.page == "main" and not [e for e in evs if e.type == "menu_select"]
 
 
 def test_event_bus_replays_sticky_events_to_late_clients(tmp_path):

@@ -21,7 +21,7 @@ class OverlayState:
     zone: Optional[tuple[int, int, int, int]] = None
     gate: str = "closed"
     dwell: float = 0.0
-    petals: list[dict] = field(default_factory=list)  # {id,label,rect,p}
+    petals: list[dict] = field(default_factory=list)  # {id,label,rect,label_rect,p}
     gaze: Optional[tuple[int, int, bool]] = None
     show_gaze: bool = False
     flash: Optional[str] = None  # label of the petal just selected
@@ -102,31 +102,41 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.stroke()
 
     for p in st.petals:
+        # the petal is the only part that picks; its label sits apart so reading it picks nothing
         x, y, w, h = p["rect"]
-        _rounded(ctx, x + 6, y + 6, w - 12, h - 12, 22)
-        ctx.set_source_rgba(0.08, 0.09, 0.11, 0.82)
-        ctx.fill_preserve()
-        ctx.set_source_rgba(1, 1, 1, 0.35)
+        px, py, pr = x + w / 2, y + h / 2, min(w, h) / 2 * 0.62
+        lx, ly, lw, lh = p.get("label_rect") or (x, y + h, w, 44)
+        prog = min(1.0, float(p.get("p", 0)))
+        ctx.set_source_rgba(1, 1, 1, 0.3)
         ctx.set_line_width(2)
+        ctx.move_to(lx + lw / 2, ly + lh / 2)
+        ctx.line_to(px, py)
         ctx.stroke()
-        prog = float(p.get("p", 0))
+        ctx.set_source_rgba(0.08, 0.09, 0.11, 0.92)
+        ctx.arc(px, py, pr, 0, 2 * math.pi)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(1, 1, 1, 0.45)
+        ctx.stroke()
         if prog > 0:
-            _rounded(ctx, x + 6, y + 6, w - 12, h - 12, 22)
-            ctx.save()
-            ctx.clip()
-            ctx.set_source_rgba(0.25, 0.85, 0.35, 0.45)
-            ctx.rectangle(x, y + h - h * prog, w, h * prog)
-            ctx.fill()
-            ctx.restore()
+            ctx.set_source_rgba(0.25, 0.85, 0.35, 0.9)
+            ctx.set_line_width(9)
+            ctx.arc(px, py, pr - 6, -math.pi / 2, -math.pi / 2 + 2 * math.pi * prog)
+            ctx.stroke()
+        ctx.set_source_rgba(1, 1, 1, 0.9)
+        ctx.arc(px, py, 7, 0, 2 * math.pi)
+        ctx.fill()
+        _rounded(ctx, lx, ly, lw, lh, 12)
+        ctx.set_source_rgba(*((0.12, 0.42, 0.18) if prog > 0 else (0.08, 0.09, 0.11)), 0.95)
+        ctx.fill()
         ctx.set_source_rgba(1, 1, 1, 0.95)
         ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(22)
         label = p.get("label", p.get("id", ""))
         ext = ctx.text_extents(label)
-        if ext.width > w - 28:
-            ctx.set_font_size(22 * (w - 28) / ext.width)
+        if ext.width > lw - 20:
+            ctx.set_font_size(22 * (lw - 20) / ext.width)
             ext = ctx.text_extents(label)
-        ctx.move_to(x + w / 2 - ext.width / 2 - ext.x_bearing, y + h / 2 - ext.height / 2 - ext.y_bearing)
+        ctx.move_to(lx + lw / 2 - ext.width / 2 - ext.x_bearing, ly + lh / 2 - ext.height / 2 - ext.y_bearing)
         ctx.show_text(label)
 
     if st.show_gaze and st.gaze:
@@ -139,7 +149,7 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
 
 def damage_rect(st: OverlayState) -> Optional[tuple[int, int, int, int]]:
     """Bounding box of everything drawn (to size the surface's input/region hints)."""
-    rects = [r for r in ([st.sprite] if st.sprite else []) + [tuple(p["rect"]) for p in st.petals]]
+    rects = [r for r in ([st.sprite] if st.sprite else []) + [tuple(p[k]) for p in st.petals for k in ("rect", "label_rect") if k in p]]
     if not rects:
         return None
     x0 = min(r[0] for r in rects) - 40
