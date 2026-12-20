@@ -202,6 +202,8 @@ class RadialMenu:
         self.petals: list[Petal] = []
         self._kept = (self.settings.open_ms, self.settings.pick_ms)  # times to go back to without a yes
         self._question: Optional[tuple[str, str, Callable[[bool], None]]] = None  # id, text, what to do with the answer
+        self._question_ms = cfg.timeout_ms
+        self.reading: Optional[bool] = None  # whether reading mode is on; None = not available, so not in the menu
         self._active_ms = 0  # opened, or last used a Settings item
         self._away_since: Optional[int] = None
         self._hover: dict[str, float] = {}
@@ -218,7 +220,8 @@ class RadialMenu:
 
     def _items(self) -> list[MenuItem]:
         if self.page == "main":
-            return [*self.cfg.items, self.SETTINGS]
+            reading = [] if self.reading is None else [MenuItem("reading", "Stop reading mode" if self.reading else "Reading mode")]
+            return [*self.cfg.items, *reading, self.SETTINGS]
         if self.page == "settings":
             return [self.TIMING, self.MIC, self.BACK]
         if self.page == "question":
@@ -234,10 +237,15 @@ class RadialMenu:
     def open(self, t_ms: int) -> MenuEvent:
         return self._show("main", t_ms)
 
-    def ask(self, qid: str, text: str, then: Callable[[bool], None], t_ms: int, picked: Optional[Petal] = None) -> MenuEvent:
+    def ask(self, qid: str, text: str, then: Callable[[bool], None], t_ms: int, picked: Optional[Petal] = None,
+            timeout_ms: Optional[int] = None) -> MenuEvent:
         """Put a yes/no question up. `then` gets True only for a yes; no and no answer are both False."""
-        self._question = (qid, text, then)
+        self._question, self._question_ms = (qid, text, then), timeout_ms or self.cfg.timeout_ms
         return self._show("question", t_ms, picked)
+
+    def question_covers(self, area: Rect) -> bool:
+        """Whether a question's petals would land on `area`, where you'd pick one just by reading on."""
+        return any(_gap(rect, area) < 40 for _, rect, _ in layout(self.cfg, self.anchor, self.screen, [self.YES, self.NO]))
 
     def move_to(self, anchor: Rect) -> None:
         """Fan out from `anchor` from now on. Only while closed."""
@@ -337,7 +345,7 @@ class RadialMenu:
         if not self.is_open:
             return []
         out: list[MenuEvent] = []
-        if s.t_ms - self._active_ms > self.cfg.timeout_ms:
+        if s.t_ms - self._active_ms > (self._question_ms if self.page == "question" else self.cfg.timeout_ms):
             return self._leave("timeout", s.t_ms)
         for p in self.petals:
             waiting = p.target._fired

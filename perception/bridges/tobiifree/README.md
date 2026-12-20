@@ -1,7 +1,7 @@
 # tobiifree bridge (GPL-3.0-or-later)
 
 Relays gaze from [tobiifree](https://github.com/Aetherall/tobiifree) (Tobii 4C / ET5,
-no Talon, no Tobii binaries) to ddperc over local UDP. This directory is a separate
+no Tobii binaries) to ddperc over local UDP. This directory is a separate
 program under GPL-3.0-or-later because it links the GPL tobiifree SDK; ddperc only
 reads the UDP datagrams, so the rest of the tree keeps its MIT/Apache licence.
 
@@ -10,7 +10,7 @@ the tobiifree clone once: `cd ~/Projects/prototypes/tobiifree && npm install usb
 The bridge is an `.mts` file so tsx runs it as an ES module (top-level await).
 
 ```sh
-# Talon must be closed: only one program can hold the tracker.
+# Only one program can hold the tracker.
 TOBIIFREE_DIR=~/Projects/prototypes/tobiifree npx tsx ddperc-tobiifree.mts --stats
 # other terminal
 ddperc --gaze tobiifree --preview

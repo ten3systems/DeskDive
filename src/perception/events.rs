@@ -127,6 +127,15 @@ pub enum PerceptionEvent {
         #[serde(default)]
         talking: bool,
     },
+    /// Reading mode: you finished a line low in the window. `area` is the
+    /// column being read (x, y, w, h), `x`/`y` a point on that line.
+    ReadingScroll {
+        t: i64,
+        ticks: i32,
+        x: f64,
+        y: f64,
+        area: [f64; 4],
+    },
     /// A head or hand gesture. `intent` is what ddperc's map says it means
     /// (None = report only).
     Gesture {
@@ -195,6 +204,13 @@ mod tests {
         assert!(
             matches!(m, Some(PerceptionEvent::MenuSelect { id, command: Some(c), .. }) if id == "x" && c == "open notes")
         );
+        let r = PerceptionEvent::parse(
+            r#"{"t":4,"type":"reading_scroll","ticks":-1,"x":1500,"y":900,"area":[1000,0,1000,1400]}"#,
+        );
+        assert!(matches!(
+            r,
+            Some(PerceptionEvent::ReadingScroll { ticks: -1, .. })
+        ));
         let o =
             PerceptionEvent::parse(r#"{"t":4,"type":"menu_open","anchor":[1,2,3,4],"petals":[]}"#);
         assert!(matches!(o, Some(PerceptionEvent::MenuOpen { .. })));

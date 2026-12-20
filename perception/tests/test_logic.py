@@ -148,7 +148,7 @@ def test_replay_reads_face_and_vad_lines(tmp_path):
 
 def test_udp_gaze_sources():
     import json, socket, time
-    from ddperc.gaze import TalonGaze, TobiifreeGaze
+    from ddperc.gaze import TobiifreeGaze
 
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     now = lambda: int(time.monotonic() * 1000)
@@ -159,12 +159,7 @@ def test_udp_gaze_sources():
     tx.sendto(json.dumps({"x": -1, "y": -1, "valid": False}).encode(), ("127.0.0.1", 47990)); time.sleep(0.05)
     assert not tf.sample(now()).valid
     tx.sendto(json.dumps({"x": 0.0, "y": 0.0, "valid": True}).encode(), ("127.0.0.1", 47990)); time.sleep(0.05)
-    assert tf.sample(now()).valid  # a real corner look is allowed for tobiifree
-
-    tg = TalonGaze(1000, 500, 47991)
-    tx.sendto(json.dumps({"x": 0.5, "y": 0.5}).encode(), ("127.0.0.1", 47991)); time.sleep(0.05)
-    tx.sendto(json.dumps({"x": 0.0, "y": 0.0}).encode(), ("127.0.0.1", 47991)); time.sleep(0.05)
-    assert round(tg.sample(now()).x) == 500  # sentinel dropped
+    assert tf.sample(now()).valid  # a real corner look is allowed
 
 
 def test_poly_correction_identity_and_turbo_fit():

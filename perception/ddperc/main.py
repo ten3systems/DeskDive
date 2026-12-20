@@ -13,9 +13,10 @@ import time
 from pathlib import Path
 
 from .events import EventBus
-from .gaze import DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rect, PolyCorrection, Smoother, TalonGaze, TobiifreeGaze, X11Mouse, x11_available
+from .gaze import DwellTarget, FixationDetector, HeadPointer, LearnedOffset, Rect, PolyCorrection, Smoother, TobiifreeGaze, X11Mouse, x11_available
 from .intent import Gate, IntentConfig, MicGate
 from .menu import MenuConfig, RadialMenu, Settings
+from .reading import Line, Reader
 from .windows import CachedLocator, detect as detect_windows
 
 TICK_S = 1 / 60
@@ -34,9 +35,9 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="ddperc")
     ap.add_argument("--camera", default="0", help="index or device path")
     ap.add_argument("--screen", default="5120x1440", help="WxH of the gaze coordinate space (default: Dave's ultrawide desktop)")
-    ap.add_argument("--gaze", choices=["head", "tobiifree", "talon", "mouse-x11", "none"], default="head")
+    ap.add_argument("--gaze", choices=["head", "tobiifree", "mouse-x11", "none"], default="head")
     ap.add_argument("--companion", type=parse_rect, help="x,y,w,h of the activation target (default: where you last dragged it, else bottom-right 96px)")
-    ap.add_argument("--gaze-port", "--talon-port", dest="talon_port", type=int, default=47811, help="UDP port the tobiifree bridge or Talon script sends to")
+    ap.add_argument("--gaze-port", type=int, default=47811, help="UDP port the tobiifree bridge sends to")
     ap.add_argument("--gaze-correction", type=Path, help="JSON polynomial correction for tobiifree gaze (local, per rig/person)")
     ap.add_argument("--activation-px", type=int, default=240,
                     help="gaze activation zone around the companion; larger than the 96 px sprite to absorb tracker error")
@@ -86,9 +87,7 @@ def main(argv: list[str] | None = None) -> None:
         source = head
     elif a.gaze == "tobiifree":
         corr = PolyCorrection.load(str(a.gaze_correction)) if a.gaze_correction else None
-        source = TobiifreeGaze(sw, sh, a.talon_port, corr)
-    elif a.gaze == "talon":
-        source = TalonGaze(sw, sh, a.talon_port)
+        source = TobiifreeGaze(sw, sh, a.gaze_port, corr)
     elif a.gaze == "mouse-x11":
         if not x11_available():
             raise SystemExit("mouse-x11 needs an X11 session; use --gaze head on Wayland")
@@ -136,7 +135,7 @@ def main(argv: list[str] | None = None) -> None:
     gate = MicGate(IntentConfig(arm_threshold=a.arm_threshold, verify_jaw=a.verify_jaw, verify_ms=a.verify_ms))
     smooth = Smoother(min_cutoff=0.8, beta=0.02)
     fix = FixationDetector()
-    offset = LearnedOffset() if a.gaze in ("tobiifree", "talon") else None
+    offset = LearnedOffset() if a.gaze == "tobiifree" else None
     activation = companion.grown_to(a.activation_px)
     if a.dwell_ms is not None:
         settings.open_ms = a.dwell_ms
@@ -147,6 +146,10 @@ def main(argv: list[str] | None = None) -> None:
     win_src = None if a.no_windows else detect_windows()
     locator = CachedLocator(win_src) if win_src else None
     last_window_id = None
+    looked_at = None  # window under the current fixation
+    reader = Reader() if menu and locator else None  # it has to know which window the text is in
+    if menu and reader:
+        menu.reading = False
     print(f"events: {bus.path}  windows={locator.name if locator else 'off'}  gaze={a.gaze}  companion={companion}  activation={a.activation_px}px")
 
     def emit_companion() -> None:
@@ -197,7 +200,30 @@ def main(argv: list[str] | None = None) -> None:
                 bus.emit(mev.type, **mev.fields)
             if mev.type == "menu_select" and mev.fields["id"] == "dictate":
                 on_gate(gate.dictate(now))
+            if mev.type == "menu_select" and mev.fields["id"] == "reading" and reader:
+                reading(not reader.on, "menu")
+            if mev.type == "menu_answer" and mev.fields["id"] == "reading" and reader:
+                reader.offered(offered_in, mev.fields["yes"], mev.fields["by"], now)
+                if reader.on:
+                    reading(True, mev.fields["by"], offered_in)
         dwell.dwell_ms = settings.open_ms
+
+    offered_in = ""  # id of the window reading mode was last offered for
+
+    def reading(on: bool, by: str, window_id: str | None = None) -> None:
+        reader.switch(on, now, window_id)
+        menu.reading = on
+        bus.emit("reading", sticky="reading", on=on, by=by)
+
+    def on_read(what: str, line: Line) -> None:
+        nonlocal offered_in
+        w = line.window
+        if what == "scroll":
+            bus.emit("reading_scroll", ticks=-1, x=round((line.x0 + line.x1) / 2), y=round(line.y),
+                     area=[round(line.x0), w.y, round(line.x1 - line.x0), w.h])
+        elif not menu.question_covers(Rect(round(line.x0), round(line.y) - 100, round(line.x1 - line.x0), 400)):  # where you'll read meanwhile
+            offered_in = w.id
+            on_menu([menu.ask("reading", "Scroll for you while you read?", lambda yes: None, now, timeout_ms=8000)])
 
     def on_gate(ev) -> None:
         if ev is None:
@@ -280,8 +306,13 @@ def main(argv: list[str] | None = None) -> None:
                     started, ended = fix.push(s)
                     if ended:
                         bus.emit("fixation_end", x=round(ended.x), y=round(ended.y), ms=ended.duration_ms)
+                        read = reader.fixation(now, ended.x, ended.y, looked_at) if reader else None
+                        if read and not menu.is_open:
+                            on_read(*read)
+                    if reader and reader.expired(now):
+                        reading(False, "idle")
                     if started:
-                        w = locator.at(started.x, started.y) if locator else None
+                        looked_at = w = locator.at(started.x, started.y) if locator else None
                         wev = w.to_event() if w else None
                         bus.emit("fixation", x=round(started.x), y=round(started.y), window=wev)
                         wid = w.id if w else None

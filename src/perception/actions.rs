@@ -10,14 +10,17 @@
 //! - `scroll_up` / `scroll_down` are submitted as a DeskDive `scroll` action at
 //!   the point you're looking at, so they pass the Gate and the platform input
 //!   backend (the shared hands layer on Wayland) like any other action.
+//! - `reading_scroll` (reading mode) scrolls the same way, but leaves the pointer
+//!   where it is when that is already over the column you're reading.
 //! - `workspace_next` / `workspace_prev` are submitted as a `key` action with
 //!   your workspace chord, through the same Gate (so dry-run holds them too).
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{PerceptionEvent, PerceptionHandle};
-use crate::control::{Action, ControlHandle, Envelope, SessionState, Update};
-use crate::desktop::{CaptureRequest, NormPoint};
-use crate::models::Target;
+use crate::control::{
+    Action, ControlError, ControlHandle, Envelope, ResultMsg, SessionState, Update,
+};
+use crate::desktop::{CaptureRequest, NormPoint, Observation};
 
 /// Wheel ticks per flick (positive scrolls up, as in DeskDive's scroll action).
 const SCROLL_TICKS: i32 = 5;
@@ -80,17 +83,12 @@ pub(super) fn workspace_chord(
     (!keys.is_empty()).then_some(keys)
 }
 
-/// Submit one action through DeskDive's Gate (and so dry-run, step-confirm and
-/// the platform input backend), against a fresh observation.
-async fn submit_action(
-    control: &ControlHandle,
-    action: impl FnOnce(&crate::desktop::Observation) -> Action,
-) -> Result<(), String> {
+/// A fresh observation, and the envelope for one action against it.
+async fn fresh(control: &ControlHandle) -> Result<(Observation, Envelope), String> {
     let obs = control
         .observe(CaptureRequest::default())
         .await
         .map_err(|e| e.to_string())?;
-    let action = action(&obs);
     let status = control.status().await.map_err(|e| e.to_string())?;
     let envelope = Envelope {
         session_id: status.session_id,
@@ -100,12 +98,26 @@ async fn submit_action(
         seq: status.next_seq,
         observation_id: Some(obs.observation_id),
     };
-    let result = control
-        .submit(envelope, Update::Ready(action))
-        .await
-        .map_err(|e| e.to_string())?;
-    tracing::debug!("Perception action result: {result:?}");
-    Ok(())
+    Ok((obs, envelope))
+}
+
+fn outcome(result: Result<ResultMsg, ControlError>) -> Result<(), String> {
+    match result.map_err(|e| e.to_string())? {
+        ResultMsg::Failed(reason) | ResultMsg::Nack { reason, .. } => Err(format!("{reason:?}")),
+        _ => Ok(()),
+    }
+}
+
+/// Scroll through DeskDive's Gate (and so dry-run, step-confirm and the
+/// platform input backend), at the point `at` picks on a fresh observation.
+async fn scroll_at(
+    control: &ControlHandle,
+    delta: i32,
+    at: impl FnOnce(&Observation) -> Option<NormPoint>,
+) -> Result<(), String> {
+    let (obs, envelope) = fresh(control).await?;
+    let target = at(&obs).unwrap_or(NormPoint { x: 0.5, y: 0.5 });
+    outcome(control.scroll_by_person(envelope, target, delta).await)
 }
 
 async fn switch_workspace(control: &ControlHandle, dir: i32) -> Result<(), String> {
@@ -114,7 +126,12 @@ async fn switch_workspace(control: &ControlHandle, dir: i32) -> Result<(), Strin
             "set DESKDIVE_PERCEPTION_WORKSPACE_NEXT/_PREV to your workspace key chords".into(),
         );
     };
-    submit_action(control, |_| Action::Key { chord }).await
+    let (_, envelope) = fresh(control).await?;
+    outcome(
+        control
+            .submit(envelope, Update::Ready(Action::Key { chord }))
+            .await,
+    )
 }
 
 /// Map a desktop point (from ddperc) into an observation's normalised space.
@@ -133,16 +150,28 @@ async fn scroll(
     let gaze = perception
         .gaze()
         .filter(|g| g.at.elapsed() <= std::time::Duration::from_secs(3));
-    submit_action(control, |obs| {
-        let target = gaze
-            .and_then(|g| norm_in(&obs.bounds, g.x, g.y))
-            .unwrap_or(NormPoint { x: 0.5, y: 0.5 });
-        Action::Scroll {
-            target: Target::Point(target),
-            delta,
-        }
+    scroll_at(control, delta, |obs| {
+        gaze.and_then(|g| norm_in(&obs.bounds, g.x, g.y))
     })
     .await
+}
+
+/// Where to scroll for reading mode: the pointer if it's already over the
+/// column (`area`: x, y, w, h), else the line you just read. None if that is
+/// outside the captured screen.
+pub(super) fn reading_target(
+    bounds: &crate::desktop::Rect,
+    pointer: Option<NormPoint>,
+    area: [f64; 4],
+    line: (f64, f64),
+) -> Option<NormPoint> {
+    let [x, y, w, h] = area;
+    let over_column = pointer.filter(|p| {
+        let px = f64::from(bounds.x) + p.x * f64::from(bounds.width);
+        let py = f64::from(bounds.y) + p.y * f64::from(bounds.height);
+        (x..x + w).contains(&px) && (y..y + h).contains(&py)
+    });
+    over_column.or_else(|| norm_in(bounds, line.0, line.1))
 }
 
 /// Run until the perception client stops.
@@ -155,6 +184,20 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
+            if let PerceptionEvent::ReadingScroll {
+                ticks, x, y, area, ..
+            } = ev
+            {
+                let scrolled = scroll_at(&control, ticks, |obs| {
+                    let pointer = obs.pointer.as_ref().map(|p| p.point);
+                    reading_target(&obs.bounds, pointer, area, (x, y))
+                })
+                .await;
+                if let Err(e) = scrolled {
+                    tracing::warn!("Reading scroll failed: {e}");
+                }
+                continue;
+            }
             let (id, action) = match ev {
                 PerceptionEvent::MenuSelect { id, command, .. } => {
                     let action = action_for(&id, command.as_deref());
@@ -276,5 +319,29 @@ mod tests {
         let p = norm_in(&b, 3840.0, 720.0).unwrap();
         assert!((p.x - 0.5).abs() < 1e-9 && (p.y - 0.5).abs() < 1e-9);
         assert!(norm_in(&b, 100.0, 720.0).is_none());
+    }
+
+    #[test]
+    fn reading_scroll_leaves_a_pointer_over_the_column_alone() {
+        let b = crate::desktop::Rect {
+            x: 0,
+            y: 0,
+            width: 5000,
+            height: 1000,
+        };
+        let area = [1000.0, 0.0, 1000.0, 1000.0];
+        let over = NormPoint { x: 0.3, y: 0.2 };
+        assert_eq!(
+            reading_target(&b, Some(over), area, (1500.0, 700.0)),
+            Some(over)
+        );
+        let line = Some(NormPoint { x: 0.3, y: 0.7 });
+        let sidebar = NormPoint { x: 0.1, y: 0.2 };
+        assert_eq!(
+            reading_target(&b, Some(sidebar), area, (1500.0, 700.0)),
+            line
+        );
+        assert_eq!(reading_target(&b, None, area, (1500.0, 700.0)), line);
+        assert_eq!(reading_target(&b, None, area, (9000.0, 700.0)), None);
     }
 }

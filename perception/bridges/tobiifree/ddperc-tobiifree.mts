@@ -7,7 +7,7 @@
 //   {"x": 0..1, "y": 0..1, "valid": true|false, "vl": n, "vr": n}
 // sent to 127.0.0.1:<port> (default 47811), one per tracker frame (~89 Hz).
 //
-// Run (tracker must not be held by Talon or another program):
+// Run (tracker must not be held by another program):
 //   TOBIIFREE_DIR=~/Projects/prototypes/tobiifree npx tsx ddperc-tobiifree.mts \
 //     [--area 1084,305,-542,10,0[,tiltDeg]] [--calibration calibration.bin]
 //     [--port 47811] [--flip-y] [--stats]

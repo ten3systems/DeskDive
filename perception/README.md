@@ -38,7 +38,7 @@ Mic gate tuning flags: `--arm-threshold 0.31` (default; tuned on one TURBO sessi
 reproduces it) and `--preroll-ms 2000` (the gate opened 0.4 to 1.8 s after speech began, so 1 s clipped).
 
 Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X11 only),
-`--gaze tobiifree` / `--gaze talon` (Tobii, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
+`--gaze tobiifree` (Tobii, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
 `--feature-log feats.jsonl` (per-frame blendshapes and VAD frames for tuning the gate offline).
 
 Replay a feature log through the gate with different thresholds, no camera or mic needed:
@@ -93,21 +93,14 @@ still written (`"truncated": true` on its event).
 
 ## Tobii 4C
 
-**Via tobiifree (preferred, no Talon).** `bridges/tobiifree/` is a small GPL-3.0 relay
+`bridges/tobiifree/` is a small GPL-3.0 relay
 around the tobiifree SDK, run as its own process. It sets the display area on every
 start and streams normalised gaze over UDP: `npx tsx bridges/tobiifree/ddperc-tobiifree.mts --stats`,
 then `ddperc --gaze tobiifree --preview`. See its README for `--area` and `--flip-y`.
 
-`scripts/tobii-check.sh` checks USB enumeration, kernel messages, udev rules, any
-Tobii engine, and Talon. The 4C's IR lights stay off until something subscribes to
-gaze, so dark LEDs on Linux are expected until Talon (or an engine) is running.
-
-**Via Talon.** Talon ships its own Linux driver for the 4C. Copy
-`talon/ddperc_gaze.py` into `~/.talon/user/`, start Talon, then run
-`ddperc --gaze talon --preview`. The script forwards normalised gaze over UDP to
-127.0.0.1:47811 (`--talon-port` to change), about 90 frames a second. Talon's
-"no gaze" frames (exactly 0,0) are dropped, so losing tracking marks gaze invalid
-after 150 ms instead of jumping to the top-left corner.
+`scripts/tobii-check.sh` checks USB enumeration, kernel messages, udev rules and any
+Tobii engine. The 4C's IR lights stay off until something subscribes to gaze, so
+dark LEDs on Linux are expected until the bridge is running.
 
 ## Radial menu and overlay
 

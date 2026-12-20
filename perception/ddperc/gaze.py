@@ -152,14 +152,12 @@ class UdpGaze:
     """Gaze relayed over local UDP by a separate tracker process.
 
     Each datagram is JSON {"x": 0..1, "y": 0..1, "valid"?: bool} in normalised
-    screen coordinates; we keep only the newest. Used by both relays:
-      - talon:     perception/talon/ddperc_gaze.py (Talon sends (0,0) when it
-                   has no gaze, so that exact point is treated as no sample)
-      - tobiifree: perception/bridges/tobiifree (GPL-3.0, own process), which
-                   sends explicit valid=false when no eye is found
+    screen coordinates; we keep only the newest. The relay is
+    perception/bridges/tobiifree (GPL-3.0, own process), which sends explicit
+    valid=false when no eye is found.
     """
 
-    def __init__(self, screen_w: int, screen_h: int, port: int = 47811, name: str = "udp", zero_is_invalid: bool = False,
+    def __init__(self, screen_w: int, screen_h: int, port: int = 47811, name: str = "udp",
                  correction: Optional[PolyCorrection] = None):
         import json
         import socket
@@ -180,8 +178,6 @@ class UdpGaze:
                     m = json.loads(data)
                     valid = bool(m.get("valid", True))
                     x, y = float(m.get("x", -1)), float(m.get("y", -1))
-                    if zero_is_invalid and x == 0.0 and y == 0.0:
-                        continue  # Talon's no-gaze sentinel, never a real top-left look
                     self._latest = (int(time.monotonic() * 1000), x, y, valid)
                 except (OSError, ValueError, TypeError):
                     if self._sock.fileno() < 0:
@@ -199,10 +195,6 @@ class UdpGaze:
             nx, ny = self.correction(nx, ny)
         nx, ny = min(max(nx, 0.0), 1.0), min(max(ny, 0.0), 1.0)
         return GazeSample(ts, nx * (self.w - 1), ny * (self.h - 1), valid=t_ms - ts < 150)
-
-
-def TalonGaze(screen_w: int, screen_h: int, port: int = 47811) -> UdpGaze:
-    return UdpGaze(screen_w, screen_h, port, name="talon", zero_is_invalid=True)
 
 
 def TobiifreeGaze(screen_w: int, screen_h: int, port: int = 47811, correction: Optional[PolyCorrection] = None) -> UdpGaze:

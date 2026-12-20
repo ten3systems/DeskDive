@@ -447,6 +447,18 @@ impl Owner {
                         };
                         self.submit(envelope, update, reply).await;
                     }
+                    Some(Request::PersonScroll(envelope, target, delta, reply)) => {
+                        let reply = Destination {
+                            caller: Some(reply),
+                            by_person: true,
+                            ..Destination::new(self.proposal_origin())
+                        };
+                        let scroll = Action::Scroll {
+                            target: Target::Point(target),
+                            delta,
+                        };
+                        self.submit(envelope, Update::Ready(scroll), reply).await;
+                    }
                     Some(Request::Observe(request, roi, reply)) => {
                         if blocked(self.status.state) {
                             let _ = reply.send(Err(ControlError::Blocked(self.status.state)));
@@ -1344,7 +1356,7 @@ impl Owner {
             self.active_step = Step::new(&update, approval.is_some());
         }
         let mut work = self.work_for(&reply);
-        let instant = self.instant_turn;
+        let instant = self.instant_turn || reply.by_person;
         // The next review capture can also measure a local key/text action.
         // Always refresh immediately when this input could trigger the halt.
         let defer = approval.is_some()

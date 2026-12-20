@@ -33,6 +33,9 @@ pub(super) struct Destination {
     pub grant: Option<GrantLease>,
     pub command_reply: Option<Reply<()>>,
     pub queued: Duration,
+    /// A scroll the person made with their eyes or hand. It runs like an instant
+    /// command: the checks that stop a model from looping don't apply.
+    pub by_person: bool,
 }
 
 impl Destination {
@@ -44,6 +47,7 @@ impl Destination {
             grant: None,
             command_reply: None,
             queued: Duration::ZERO,
+            by_person: false,
         }
     }
 

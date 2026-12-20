@@ -25,16 +25,5 @@ pgrep -l tobiiusb || echo "no tobiiusb* process running"
 ldconfig -p 2>/dev/null | grep -i tobii || echo "no libtobii_stream_engine in ldconfig"
 systemctl list-unit-files 2>/dev/null | grep -i tobii || true
 echo
-echo "== Talon (ships its own Tobii driver on Linux) =="
-if [ -x "$HOME/talon/run.sh" ] || [ -d "$HOME/talon" ]; then
-  echo "Talon install: $HOME/talon"
-  pgrep -l talon || echo "Talon not running (start it to light the tracker)"
-  log="$HOME/.talon/talon.log"
-  [ -f "$log" ] && { echo "-- last Tobii lines in $log"; grep -iE 'tobii|eye ?track' "$log" | tail -5; }
-  echo "Gaze source: copy perception/talon/ddperc_gaze.py to ~/.talon/user/ and run: ddperc --gaze talon"
-else
-  echo "no ~/talon"
-fi
-echo
 echo "== udev rules =="
 grep -ril 2104 /etc/udev/rules.d /lib/udev/rules.d 2>/dev/null || echo "no udev rule mentions 2104 (non-root access will fail)"
