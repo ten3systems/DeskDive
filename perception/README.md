@@ -30,7 +30,13 @@ socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/deskdive-perception.sock
 
 Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X11 only),
 `--gaze talon` (Tobii via Talon, see below), `--camera /dev/video2`, `--mic <device>`, `--no-audio`,
-`--feature-log feats.jsonl` (per-frame blendshapes for tuning the gate offline).
+`--feature-log feats.jsonl` (per-frame blendshapes and VAD frames for tuning the gate offline).
+
+Replay a feature log through the gate with different thresholds, no camera or mic needed:
+
+```sh
+ddperc-replay feats.jsonl --arm 0.5 --motion 0.08 --idle-close 700
+```
 
 ## What to check in the spike
 
@@ -42,6 +48,15 @@ Useful flags: `--screen 3840x2160`, `--companion x,y,w,h`, `--gaze mouse-x11` (X
    400 ms feel right?
 3. **Latency/CPU**: the `fps` field in `face` events. MediaPipe runs on CPU; measured 24 to 28 fps
    with an MX Brio on TURBO.
+
+## How the gate decides
+
+Speech only counts as yours while your mouth is moving: VAD speech must coincide with
+mouth-blendshape motion within 350 ms to open, stay open, or resume from HOLD, and
+900 ms of a still mouth closes it outright. Other voices in the room (podcast, speakerphone)
+can't hold it open. A false arm releases nothing unless you then speak. Forced open
+(`space`, later the radial menu) skips the mouth check. On exit, an open utterance is
+still written (`"truncated": true` on its event).
 
 ## Events
 

@@ -36,11 +36,29 @@ class FaceSignals:
 class IntentConfig:
     max_yaw: float = 28.0
     max_pitch: float = 22.0
-    arm_threshold: float = 0.45
+    arm_threshold: float = 0.45  # a false arm alone releases nothing now; raising it risks misses
     ema_alpha: float = 0.35
     armed_timeout_ms: int = 1500  # armed with no speech -> close
     hold_ms: int = 700  # silence after speech before closing
     min_open_ms: int = 400
+    # Speech only counts as *yours* while your mouth is moving. Without this,
+    # any other voice in the room (a podcast, a call on speaker) keeps the
+    # gate open forever once it has armed.
+    mouth_motion_threshold: float = 0.06  # summed |frame delta| of mouth blendshapes
+    mouth_recent_ms: int = 350  # speech must coincide with movement this recent
+    mouth_idle_close_ms: int = 900  # OPEN/HOLD with a still mouth for this long -> CLOSED
+
+
+MOUTH_SHAPES = ("jawOpen", "mouthClose", "mouthFunnel", "mouthPucker", "mouthLowerDownLeft",
+                "mouthLowerDownRight", "mouthUpperUpLeft", "mouthUpperUpRight", "mouthStretchLeft",
+                "mouthStretchRight", "mouthRollLower", "mouthRollUpper")
+
+
+def mouth_motion(prev: Optional[Mapping[str, float]], cur: Mapping[str, float]) -> float:
+    """Summed absolute frame-to-frame change across mouth blendshapes."""
+    if prev is None:
+        return 0.0
+    return sum(abs(cur.get(k, 0.0) - prev.get(k, 0.0)) for k in MOUTH_SHAPES)
 
 
 def intent_score(f: FaceSignals, prev_jaw: Optional[float], cfg: IntentConfig) -> float:
@@ -81,6 +99,9 @@ class MicGate:
         self._since_ms = 0
         self._last_speech_ms = 0
         self._forced = False
+        self._prev_blend: Optional[Mapping[str, float]] = None
+        self._last_mouth_ms = -10**9
+        self.motion = 0.0
 
     def _to(self, t: int, s: Gate, reason: str) -> GateEvent:
         ev = GateEvent(t, s, self.state, reason)
@@ -97,29 +118,40 @@ class MicGate:
             return self._to(t_ms, Gate.CLOSED, "forced")
         return None
 
+    def mouth_active(self, t_ms: int) -> bool:
+        return t_ms - self._last_mouth_ms <= self.cfg.mouth_recent_ms
+
     def on_face(self, f: FaceSignals) -> Optional[GateEvent]:
         s = intent_score(f, self._prev_jaw, self.cfg)
         self._prev_jaw = f.blend.get("jawOpen", 0.0) if f.present else None
+        self.motion = mouth_motion(self._prev_blend, f.blend) if f.present else 0.0
+        self._prev_blend = f.blend if f.present else None
+        if self.motion >= self.cfg.mouth_motion_threshold:
+            self._last_mouth_ms = f.t_ms
         a = self.cfg.ema_alpha
         self.score = a * s + (1 - a) * self.score
         if self.state == Gate.CLOSED and self.score >= self.cfg.arm_threshold:
             return self._to(f.t_ms, Gate.ARMED, f"score={self.score:.2f}")
+        if self.state in (Gate.OPEN, Gate.HOLD) and not self._forced and f.t_ms - self._last_mouth_ms > self.cfg.mouth_idle_close_ms:
+            return self._to(f.t_ms, Gate.CLOSED, "mouth_idle")
         return None
 
     def on_vad(self, t_ms: int, speech: bool) -> Optional[GateEvent]:
-        if speech:
+        # Only speech that coincides with mouth movement is attributed to the user.
+        mine = speech and (self._forced or self.mouth_active(t_ms))
+        if mine:
             self._last_speech_ms = t_ms
         st = self.state
         if st == Gate.ARMED:
-            if speech:
+            if mine:
                 return self._to(t_ms, Gate.OPEN, "vad")
             if t_ms - self._since_ms > self.cfg.armed_timeout_ms:
                 return self._to(t_ms, Gate.CLOSED, "armed_timeout")
         elif st == Gate.OPEN:
-            if not speech and not self._forced and t_ms - self._last_speech_ms > 150 and t_ms - self._since_ms >= self.cfg.min_open_ms:
-                return self._to(t_ms, Gate.HOLD, "silence")
+            if not mine and not self._forced and t_ms - self._last_speech_ms > 150 and t_ms - self._since_ms >= self.cfg.min_open_ms:
+                return self._to(t_ms, Gate.HOLD, "silence" if not speech else "foreign_speech")
         elif st == Gate.HOLD:
-            if speech:
+            if mine:
                 return self._to(t_ms, Gate.OPEN, "resumed")
             if t_ms - self._last_speech_ms > self.cfg.hold_ms:
                 return self._to(t_ms, Gate.CLOSED, "hold_elapsed")

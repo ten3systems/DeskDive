@@ -17,6 +17,7 @@ test = ["pytest>=8"]
 
 [project.scripts]
 ddperc = "ddperc.main:main"
+ddperc-replay = "ddperc.replay:main"
 
 [build-system]
 requires = ["setuptools>=68"]

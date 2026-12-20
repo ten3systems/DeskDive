@@ -15,31 +15,75 @@ def test_score_rises_on_jaw_onset_and_ignores_looking_away():
     assert away == 0.0
 
 
-def test_gate_arms_opens_on_vad_and_closes_after_hold():
+def simulate(g, until_ms, jaw_at, speech_at):
+    """Interleave 30 fps face frames and 30 ms VAD frames on one clock; return gate events."""
+    evs, tf, ta = [], 0, 0
+    while min(tf, ta) <= until_ms:
+        if tf <= ta:
+            j = jaw_at(tf)
+            ev = g.on_face(face(tf, jaw=j, close=max(0.0, 1 - 4 * j)))
+            tf += 33
+        else:
+            ev = g.on_vad(ta, speech_at(ta))
+            ta += 30
+        if ev:
+            evs.append((ev.t_ms, ev.state, ev.reason))
+    return evs
+
+
+def talking(t0, t1):
+    """Jaw oscillating like speech between t0 and t1, closed otherwise."""
+    import math
+    return lambda t: 0.05 + 0.3 * abs(math.sin(t / 90)) if t0 <= t < t1 else 0.0
+
+
+def test_user_speech_opens_then_closes_after_hold():
     g = MicGate()
-    t = 0
-    for jaw in (0.0, 0.1, 0.2, 0.3, 0.35):
-        t += 33
-        g.on_face(face(t, jaw=jaw, close=0.0))
-    assert g.state == Gate.ARMED
-    ev = g.on_vad(t + 30, True)
-    assert ev and ev.state == Gate.OPEN
-    for i in range(1, 20):
-        g.on_vad(t + 30 + 30 * i, True)
-    end = t + 30 + 30 * 19
-    g.on_vad(end + 200, False)
-    assert g.state == Gate.HOLD
-    g.on_vad(end + 200 + IntentConfig().hold_ms + 10, False)
-    assert g.state == Gate.CLOSED
+    evs = simulate(g, 4000, talking(1000, 2500), lambda t: 1100 <= t < 2500)
+    states = [s for _, s, _ in evs]
+    assert states[:2] == [Gate.ARMED, Gate.OPEN]
+    assert states[-1] == Gate.CLOSED and evs[-1][0] < 3500
+    assert Gate.OPEN not in states[2:] or all(r == "resumed" for _, s, r in evs[2:] if s == Gate.OPEN)
+
+
+def test_podcast_never_opens_with_still_mouth():
+    g = MicGate()
+    evs = simulate(g, 60000, lambda t: 0.0, lambda t: True)
+    assert evs == []
+
+
+def test_podcast_after_a_false_arm_closes_and_never_resumes():
+    """The TURBO failure: one false arm, then continuous foreign speech kept it open."""
+    g = MicGate()
+    # a brief mouth movement (sip, smile) arms; the podcast never stops
+    evs = simulate(g, 60000, talking(36000, 36400), lambda t: True)
+    states = [s for _, s, _ in evs]
+    assert states[-1] == Gate.CLOSED
+    released = sum(1 for s in states if s == Gate.OPEN)
+    assert released <= 1
+    assert evs[-1][0] < 38000
+
+
+def test_podcast_during_pause_does_not_resume_hold():
+    g = MicGate()
+    # user talks 1-2 s, podcast continues after; gate must close, not ping-pong
+    evs = simulate(g, 8000, talking(1000, 2000), lambda t: t >= 1100)
+    opens = [e for e in evs if e[1] == Gate.OPEN]
+    assert len(opens) == 1
+    assert evs[-1][1] == Gate.CLOSED and evs[-1][0] < 3500
+
+
+def test_forced_open_ignores_mouth():
+    g = MicGate()
+    g.force(0, True)
+    evs = simulate(g, 5000, lambda t: 0.0, lambda t: True)
+    assert g.state == Gate.OPEN and all(s != Gate.CLOSED for _, s, _ in evs)
 
 
 def test_false_arm_times_out_without_speech():
     g = MicGate()
-    for i, jaw in enumerate((0.0, 0.2, 0.4, 0.5)):
-        g.on_face(face(33 * i, jaw=jaw, close=0.0))
-    assert g.state == Gate.ARMED
-    g.on_vad(33 * 4 + IntentConfig().armed_timeout_ms + 50, False)
-    assert g.state == Gate.CLOSED
+    evs = simulate(g, 4000, talking(500, 900), lambda t: False)
+    assert [s for _, s, _ in evs] == [Gate.ARMED, Gate.CLOSED]
 
 
 def test_resting_face_never_arms():
@@ -85,3 +129,18 @@ def test_one_euro_smooths_jitter():
     f = OneEuro(min_cutoff=1.0, beta=0.0)
     vals = [f(100 + (5 if i % 2 else -5), i / 60) for i in range(120)]
     assert max(vals[60:]) - min(vals[60:]) < 6
+
+
+def test_replay_reads_face_and_vad_lines(tmp_path):
+    import json
+    from ddperc.intent import IntentConfig
+    from ddperc.replay import load, replay
+
+    p = tmp_path / "f.jsonl"
+    with p.open("w") as fh:
+        for t in range(0, 3000, 33):
+            fh.write(json.dumps({"t": t, "present": True, "yaw": 0, "pitch": 0, "blend": {"jawOpen": 0.0, "mouthClose": 1.0}}) + "\n")
+        for t in range(0, 3000, 30):
+            fh.write(json.dumps({"kind": "vad", "t": t, "speech": True}) + "\n")
+    events, released, total = replay(load(p), IntentConfig())
+    assert events == [] and released == 0 and total > 2900

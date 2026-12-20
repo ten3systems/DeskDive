@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> None:
                 head.update(f.t_ms, f.yaw, f.pitch)
                 on_gate(gate.on_face(f))
                 if flog:
-                    flog.write(json.dumps({"t": f.t_ms, "present": f.present, "yaw": f.yaw, "pitch": f.pitch, "blend": f.blend, "gate": gate.state.value}) + "\n")
+                    flog.write(json.dumps({"kind": "face", "t": f.t_ms, "present": f.present, "yaw": f.yaw, "pitch": f.pitch, "blend": f.blend, "gate": gate.state.value}) + "\n")
                 if now - last_face_emit >= FACE_EMIT_MS:
                     last_face_emit = now
                     top = sorted(f.blend.items(), key=lambda kv: -kv[1])[:6] if f.present else []
@@ -115,6 +115,8 @@ def main(argv: list[str] | None = None) -> None:
                              intent=round(gate.score, 3), top={k: round(v, 2) for k, v in top}, fps=round(face.fps, 1))
             if mic:
                 for t, speech in mic.poll():
+                    if flog:
+                        flog.write(json.dumps({"kind": "vad", "t": t, "speech": speech}) + "\n")
                     on_gate(gate.on_vad(t, speech))
             elif gate.state == Gate.ARMED:
                 on_gate(gate.on_vad(now, False))
@@ -154,6 +156,10 @@ def main(argv: list[str] | None = None) -> None:
         face.stop()
         if mic:
             mic.stop()
+            if gate.releasing:  # don't drop an utterance that was still open at exit
+                p = mic.end_utterance(a.utt_dir)
+                if p:
+                    bus.emit("utterance", path=str(p), truncated=True)
         bus.close()
         if a.preview:
             import cv2
