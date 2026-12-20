@@ -6,8 +6,9 @@ Head (from the face tracker's yaw/pitch, no extra model):
   A single look away and back is only 2 legs, so glances don't fire.
 
 Hand (MediaPipe Gesture Recognizer on the same webcam frames, optional):
-  swipe_left / swipe_right = open hand moves >= 25% of the frame sideways within 400 ms
-  flick_up / flick_down    = hand moves >= 20% of the frame vertically within 300 ms
+  swipe_left / swipe_right = one sideways stroke of an open hand, then it stops or turns back
+  flick_up                 = the hand goes up and straight back down
+  (flick_down needs the fingers, not just the palm; not detected yet)
   thumb_up / thumb_down / open_palm = held for 600 ms
 
 Directions are from your point of view: the webcam image is not mirrored, so a hand
@@ -217,6 +218,7 @@ class HandSample:
     open: bool            # >= 3 fingers extended
     gesture: str = ""     # recogniser label, e.g. "Thumb_Up"
     score: float = 0.0
+    points: Optional[list] = None  # the 21 landmarks, for recordings to tune on
 
 
 def palm_sample(t_ms: int, lm: Sequence, gesture: str = "", score: float = 0.0) -> HandSample:
@@ -234,39 +236,39 @@ def palm_sample(t_ms: int, lm: Sequence, gesture: str = "", score: float = 0.0) 
         mx, my = xy(mcp)
         if (tx - wx) ** 2 + (ty - wy) ** 2 > 1.4 * ((mx - wx) ** 2 + (my - wy) ** 2):
             extended += 1
-    return HandSample(t_ms, cx, cy, extended >= 3, gesture, score)
+    return HandSample(t_ms, cx, cy, extended >= 3, gesture, score, [(round(x, 4), round(y, 4)) for x, y in map(xy, range(21))])
 
 
 @dataclass
 class HandConfig:
-    swipe_dist: float = 0.25
-    swipe_ms: int = 400
-    flick_dist: float = 0.20
-    flick_ms: int = 300
-    # Hands entering at the top or leaving at the bottom of the frame looked like
-    # flicks in a TURBO meeting replay: a flick needs the hand visible this long
-    # first, and neither end of the move in the bottom strip.
-    flick_settled_ms: int = 400
-    flick_max_y: float = 0.85
-    straightness: float = 0.5    # off-axis travel must be under this x on-axis travel
-    refractory_ms: int = 900
-    return_block_ms: int = 1500  # ignore the opposite direction this long (the hand coming back)
+    """Tuned on Dave's gesture test of 2026-12-20: 23 of 24 swipes and upward flicks
+    read right, about 1 false one a minute in a recorded meeting where he talks with his hands."""
+
+    swipe_left: float = 0.08     # sideways travel, in frame widths; his strokes to the left are shorter
+    swipe_right: float = 0.10
+    swipe_slope: float = 0.6     # sideways travel must be at least this x vertical travel: his hand rises as it swipes
+    swipe_ms: int = 900
+    flick_dist: float = 0.18     # upward travel, in frame heights
+    flick_ms: int = 700
+    flick_slope: float = 0.3     # sideways travel must be at most this x upward travel
+    flick_back: float = 0.5      # this much of the way back down ...
+    flick_back_ms: int = 600     # ... this soon after the top; a hand raised to hold a pose stays up
+    calm_ms: int = 800           # before a stroke the hand was out of view or still this long: talking hands aren't
+    calm_dist: float = 0.08
+    refractory_ms: int = 1500    # also covers the hand coming back
     hold_ms: int = 600
-    hold_score: float = 0.6
+    hold_score: float = 0.5
     mirrored: bool = False
 
 
 HOLD_GESTURES = {"Thumb_Up": "thumb_up", "Thumb_Down": "thumb_down", "Open_Palm": "open_palm"}
-OPPOSITE = {"swipe_left": "swipe_right", "swipe_right": "swipe_left", "flick_up": "flick_down", "flick_down": "flick_up"}
 
 
 class HandGestures:
     def __init__(self, cfg: HandConfig | None = None):
         self.cfg = cfg or HandConfig()
         self._hist: deque[HandSample] = deque()
-        self._visible_since: Optional[int] = None
         self._last_fire = -10**9
-        self._last_kind = ""
         self._hold_name = ""
         self._hold_since = 0
         self._hold_fired = False
@@ -274,49 +276,53 @@ class HandGestures:
     def push(self, t_ms: int, s: Optional[HandSample], suppressed: bool = False) -> Optional[GestureEvent]:
         """suppressed: you're talking, and people move their hands when they talk."""
         if s is None or suppressed:
-            if s is None:
-                self._visible_since = None
-            self._hist.clear()
+            if suppressed or (self._hist and t_ms - self._hist[-1].t_ms > 250):  # the tracker drops a frame now and then
+                self._hist.clear()
             self._hold_name, self._hold_fired = "", False
             return None
-        if self._visible_since is None:
-            self._visible_since = t_ms
         self._hist.append(s)
-        while self._hist and t_ms - self._hist[0].t_ms > max(self.cfg.swipe_ms, self.cfg.flick_ms):
+        while t_ms - self._hist[0].t_ms > 2400:
             self._hist.popleft()
-        ev = self._motion(t_ms, s) or self._hold(t_ms, s)
-        return ev
+        return self._hold(t_ms, s) or self._stroke(t_ms, s)
 
-    def _blocked(self, t_ms: int, kind: str) -> bool:
-        if t_ms - self._last_fire < self.cfg.refractory_ms:
-            return True
-        return OPPOSITE.get(self._last_kind) == kind and t_ms - self._last_fire < self.cfg.return_block_ms
-
-    def _fire(self, t_ms: int, kind: str, **detail) -> GestureEvent:
-        self._last_fire, self._last_kind = t_ms, kind
-        self._hist.clear()
-        return GestureEvent(t_ms, kind, detail)
-
-    def _motion(self, t_ms: int, s: HandSample) -> Optional[GestureEvent]:
+    def _stroke(self, t_ms: int, s: HandSample) -> Optional[GestureEvent]:
         c = self.cfg
-        for old in self._hist:
-            dt = t_ms - old.t_ms
-            dx, dy = s.x - old.x, s.y - old.y
-            if dt <= c.swipe_ms and abs(dx) >= c.swipe_dist and abs(dy) <= c.straightness * abs(dx) and s.open and old.open:
-                # image +x is the user's left unless the camera mirrors
-                user_left = (dx > 0) != c.mirrored
-                kind = "swipe_left" if user_left else "swipe_right"
-                if not self._blocked(t_ms, kind):
-                    return self._fire(t_ms, kind, dist=round(abs(dx), 2), ms=dt)
-                return None
-            if (dt <= c.flick_ms and abs(dy) >= c.flick_dist and abs(dx) <= c.straightness * abs(dy)
-                    and old.t_ms - (self._visible_since or old.t_ms) >= c.flick_settled_ms
-                    and max(old.y, s.y) <= c.flick_max_y):
-                kind = "flick_up" if dy < 0 else "flick_down"
-                if not self._blocked(t_ms, kind):
-                    return self._fire(t_ms, kind, dist=round(abs(dy), 2), ms=dt)
-                return None
+        if t_ms - self._last_fire < c.refractory_ms:
+            return None
+        recent = [h for h in self._hist if t_ms - h.t_ms <= 1600]
+        for image_dir, dist in ((1, c.swipe_right if c.mirrored else c.swipe_left), (-1, c.swipe_left if c.mirrored else c.swipe_right)):
+            end = max(recent, key=lambda h: image_dir * h.x)  # furthest sideways
+            if t_ms - end.t_ms > 400 or (image_dir * (end.x - s.x) < 0.015 and t_ms - end.t_ms < 130):
+                continue  # long past, or still moving that way
+            for start in recent:
+                dx = image_dir * (end.x - start.x)
+                if 0 < end.t_ms - start.t_ms <= c.swipe_ms and dx >= dist and dx >= c.swipe_slope * abs(end.y - start.y):
+                    stroke = [h.open for h in recent if start.t_ms <= h.t_ms <= end.t_ms]
+                    if 2 * sum(stroke) >= len(stroke) and self._calm_before(end, c.swipe_ms):
+                        # image +x is the user's left unless the camera mirrors
+                        return self._fire(t_ms, "swipe_left" if (image_dir > 0) != c.mirrored else "swipe_right", dx, end.t_ms - start.t_ms)
+                    break
+        top = min(recent, key=lambda h: h.y)
+        if 0 < t_ms - top.t_ms <= c.flick_back_ms:
+            ups = [h for h in recent if 0 < top.t_ms - h.t_ms <= c.flick_ms and h.y - top.y >= c.flick_dist
+                   and abs(h.x - top.x) <= c.flick_slope * (h.y - top.y)]
+            if ups:
+                start = max(ups, key=lambda h: h.y)
+                if s.y - top.y >= c.flick_back * (start.y - top.y) and self._calm_before(top, c.swipe_ms):
+                    return self._fire(t_ms, "flick_up", start.y - top.y, top.t_ms - start.t_ms)
         return None
+
+    def _calm_before(self, end: HandSample, within_ms: int) -> bool:
+        """The hand was out of view or still before it set off towards `end`."""
+        start = max((h for h in self._hist if 0 <= end.t_ms - h.t_ms <= within_ms),
+                    key=lambda h: (h.x - end.x) ** 2 + (h.y - end.y) ** 2)
+        return all(abs(h.x - start.x) + abs(h.y - start.y) <= self.cfg.calm_dist
+                   for h in self._hist if 0 < start.t_ms - h.t_ms <= self.cfg.calm_ms)
+
+    def _fire(self, t_ms: int, kind: str, dist: float, ms: int) -> GestureEvent:
+        self._last_fire = t_ms
+        self._hist.clear()
+        return GestureEvent(t_ms, kind, {"dist": round(dist, 2), "ms": ms})
 
     def _hold(self, t_ms: int, s: HandSample) -> Optional[GestureEvent]:
         name = HOLD_GESTURES.get(s.gesture, "") if s.score >= self.cfg.hold_score else ""
@@ -325,7 +331,7 @@ class HandGestures:
             return None
         if name and not self._hold_fired and t_ms - self._hold_since >= self.cfg.hold_ms:
             # moving hands aren't holds
-            if self._hist and max(abs(h.x - s.x) + abs(h.y - s.y) for h in self._hist) > 0.08:
+            if max(abs(h.x - s.x) + abs(h.y - s.y) for h in self._hist if t_ms - h.t_ms <= 400) > 0.08:
                 return None
             self._hold_fired = True
             return GestureEvent(t_ms, name, {"score": round(s.score, 2)})

@@ -79,8 +79,20 @@ def test_swipes_and_return_stroke_ignored():
 
 def test_flicks():
     # hand raised and still from 0.5 s, then flicks up at 1 s
-    up = hand_run(lambda s: None if s < 0.5 else (0.5, 0.7) if s < 1 else (0.5, 0.7 - 1.0 * (s - 1)) if s < 1.3 else None)
+    up = hand_run(lambda s: None if s < 0.5 else (0.5, 0.7) if s < 1 else (0.5, 0.7 - 1.0 * min(s - 1, 1.6 - s)) if s < 1.6 else (0.5, 0.7))
     assert [g for _, g in up] == ["flick_up"]
+    # raised to hold a pose: stays up
+    assert hand_run(lambda s: None if s < 1 else (0.5, 0.9 - 0.8 * min(s - 1, 0.4))) == []
+
+
+def test_rising_swipe_is_a_swipe_but_talking_hands_are_not():
+    # as Dave does it: up from rest and to his left, then back down
+    def swipe(s):
+        k = max(0.0, min((s - 1) / 0.5, (2 - s) / 0.5))
+        return (0.66 + 0.14 * k, 0.88 - 0.18 * k)
+    assert [g for _, g in hand_run(swipe)] == ["swipe_left"]
+    waving = hand_run(lambda s: (0.5 + 0.12 * math.sin(6 * s), 0.6 + 0.08 * math.sin(9 * s)))
+    assert len(waving) <= 1  # only the first stroke can look like one
 
 
 def test_hand_entering_or_leaving_is_not_a_flick():

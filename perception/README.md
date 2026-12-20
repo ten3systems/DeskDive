@@ -121,8 +121,8 @@ The last item, Settings, has two pages:
 - **Timing** makes opening and picking slower or faster in 0.2 s steps, from 0.3 to 2.5 s.
   One look is one step: look away from the petal and back for the next. Changes apply while
   you try them; leaving the page asks whether to keep them.
-- **Microphone** lists the PulseAudio/PipeWire inputs, four at a time (More, or a flick up or
-  down with `--hands`, shows the rest). After a yes, both ddperc and DeskDive listen to it,
+- **Microphone** lists the PulseAudio/PipeWire inputs, four at a time (More, or a flick up
+  with `--hands`, shows the rest). After a yes, both ddperc and DeskDive listen to it,
   whatever the system default is. If it isn't connected at start, both use the default.
 
 Questions are answered by a small nod (yes) or head shake (no), or by looking at Yes or No.
@@ -214,8 +214,9 @@ need `--hands`, which runs MediaPipe's Gesture Recognizer on every second webcam
 | gesture | how | default intent |
 |---|---|---|
 | `nod` / `shake` | 3 quick legs of >= 6 / 8 deg (one glance or one nod is only 2), other axis steady; ignored while you're talking | none (report only) |
-| `swipe_left` / `swipe_right` | open hand moves >= 25% of the frame sideways in 400 ms; the return stroke is ignored for 1.5 s | `workspace_prev` / `workspace_next` |
-| `flick_up` / `flick_down` | hand moves >= 20% of the frame vertically in 300 ms, after being visible 400 ms, not in the bottom 15% of the frame | `scroll_up` / `scroll_down` |
+| `swipe_left` / `swipe_right` | one sideways stroke of an open hand (8% / 10% of the frame or more) after the hand was still or out of view; the next 1.5 s are ignored | `workspace_prev` / `workspace_next` |
+| `flick_up` | hand goes up 18% of the frame or more and straight back down | `scroll_up` |
+| `flick_down` | not detected yet: it shows in the fingers, not in where the palm goes | `scroll_down` |
 | `thumb_up` / `thumb_down` / `open_palm` | held still for 600 ms | none |
 
 Directions are yours, not the image's; pass `--mirrored` if your camera flips the picture.
