@@ -141,8 +141,9 @@ impl AudioBackend for GatedAudio {
             };
             // Listening sleep: asleep, the microphone stays on with the gate
             // bypassed, for a local recogniser that only acts on the wake word.
-            let deaf = |asleep: bool| asleep && !listen_asleep();
-            let mut asleep = sleep.borrow_and_update().asleep;
+            // Never behind a lock screen, whoever is in the room.
+            let deaf = |s: SleepState| s.asleep && (s.locked || !listen_asleep());
+            let mut asleep = *sleep.borrow_and_update();
             let mut inner = if deaf(asleep) {
                 silence()
             } else {
@@ -154,10 +155,10 @@ impl AudioBackend for GatedAudio {
                     // Asleep, the microphone is really closed, and nothing
                     // heard before the sleep is kept for after it.
                     Ok(()) = sleep.changed() => {
-                        let now = sleep.borrow_and_update().asleep;
+                        let now = *sleep.borrow_and_update();
                         if now != asleep {
                             asleep = now;
-                            tracing::info!("Perception: {}", match (now, deaf(now)) {
+                            tracing::info!("Perception: {}", match (now.asleep, deaf(now)) {
                                 (false, _) => "awake",
                                 (true, true) => "asleep, microphone closed",
                                 (true, false) => "asleep, listening for the wake word only",
@@ -183,7 +184,7 @@ impl AudioBackend for GatedAudio {
                         let _ = tx.send(Err(e)).await;
                         return;
                     }
-                    Ok(pcm) if asleep && !deaf(asleep) => {
+                    Ok(pcm) if asleep.asleep && !deaf(asleep) => {
                         // Re-checked per chunk: if the pipeline stops being local, go deaf.
                         if tx.send(Ok(pcm)).await.is_err() {
                             return;
@@ -361,6 +362,15 @@ mod tests {
         // awake again: the gate rules (closed = silence)
         sleep.send_replace(SleepState::default());
         while s.next().await.unwrap().unwrap()[0] != 0 {}
+        // behind a lock screen nobody is listened to, allowed or not
+        sleep.send_replace(SleepState {
+            asleep: true,
+            locked: true,
+        });
+        while s.next().await.unwrap().unwrap()[0] != 0 {}
+        for _ in 0..5 {
+            assert_eq!(s.next().await.unwrap().unwrap(), vec![0; 320]);
+        }
         // not allowed (e.g. a cloud recogniser): asleep stays deaf
         let audio = GatedAudio::new(
             Arc::new(Scripted),
