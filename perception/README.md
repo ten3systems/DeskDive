@@ -25,7 +25,9 @@ handsfree stop       # stop it from another terminal
 | say "ask codex to ..." | gives a coding agent a job, once one is set up (below) |
 
 A ring turning round the dot means it's working, two bars mean paused, a red line means muted,
-a moon means asleep. It asks before risky steps only.
+a moon means asleep. It asks before risky steps only: with a
+card (click Confirm or press Ctrl+Enter; a spoken "no" drops it, a spoken "yes" is not enough,
+since a video could say it) or with a question next to the dot, which you can answer aloud.
 
 First time on a machine:
 

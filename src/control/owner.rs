@@ -317,6 +317,17 @@ impl Owner {
             tokio::select! {
                 biased;
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
+                    if crate::hands_free() {
+                        // A pause would close the microphone on someone whose hands are elsewhere.
+                        let why = if has_pending {
+                            "No answer, so I didn't do it."
+                        } else {
+                            "That took too long, so I stopped."
+                        };
+                        let _ = self.events.send(SessionEvent::Text(format!("{why}\n")));
+                        let _ = self.cancel_task().await;
+                        continue;
+                    }
                     self.pause_with_error(if has_pending {
                         "Confirmation expired. The action was cancelled.".into()
                     } else {

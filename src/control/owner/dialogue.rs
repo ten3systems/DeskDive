@@ -2052,11 +2052,33 @@ impl Owner {
                 {
                     // Matched here, before any model: a stop must not depend on one.
                     // "stop" drops the task and keeps listening; quitting needs "emergency stop".
-                    "stop" | "stop it" | "stop that" | "never mind" | "nevermind" | "停"
+                    "stop" | "stop it" | "stop that" | "cancel" | "never mind" | "nevermind"
+                    | "停" | "取消"
                         if crate::hands_free() =>
                     {
                         let _ = self.cancel_task().await;
                         return;
+                    }
+                    // On a card, a spoken no is enough. A spoken yes is not: anyone in the
+                    // room, or a video, could say it.
+                    said if crate::hands_free() && self.status.state == Reviewing => {
+                        match said.split(|c: char| !c.is_alphanumeric()).next() {
+                            Some("no" | "nope" | "don") => {
+                                if let Some(id) = self.status.review_id {
+                                    let _ = self.cancel_review(id).await;
+                                }
+                                return;
+                            }
+                            Some("yes" | "yeah" | "yep" | "confirm" | "ok" | "okay")
+                                if matches!(speech, SpeechEvent::Final(_)) =>
+                            {
+                                let _ = self.events.send(SessionEvent::Text(
+                                    "This one needs your hand: click Confirm, or press Ctrl+Enter.\n"
+                                        .into(),
+                                ));
+                            }
+                            _ => {}
+                        }
                     }
                     "stop" | "emergency stop" | "停止" | "停" => {
                         let _ = self.interrupt(Terminated).await;

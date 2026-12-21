@@ -160,6 +160,20 @@ impl Owner {
         if self.status.review_id != Some(id) {
             return Err(ControlError::InvalidRequest("No matching review".into()));
         }
+        if crate::hands_free() {
+            // The card also cancels itself when it runs out. Either way, keep listening.
+            let expired = self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.prompt.deadline <= Instant::now());
+            let said = if expired {
+                "No answer, so I didn't do it."
+            } else {
+                "OK, I left it."
+            };
+            let _ = self.events.send(SessionEvent::Text(format!("{said}\n")));
+            return self.cancel_task().await;
+        }
         self.interrupt(Paused).await
     }
 

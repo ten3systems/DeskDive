@@ -358,6 +358,11 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
                             said.push_str(&text);
                             fresh = true;
                         }
+                        // Without this a failed step looks like being ignored.
+                        Ok(SessionEvent::Error(reason)) => {
+                            said.push_str(&format!(" {reason} "));
+                            fresh = true;
+                        }
                         Err(RecvError::Closed) => return,
                         _ => {}
                     }
