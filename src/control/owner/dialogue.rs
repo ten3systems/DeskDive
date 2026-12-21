@@ -705,6 +705,11 @@ impl Owner {
             }
             // Nothing by that name: an ordinary request ("show me my email").
         }
+        // A coding job for an agent the daemon hosts.
+        if let Some(message) = super::super::agents::take(origin, &text) {
+            self.answer(reply, message, CommandOutcome::Completed);
+            return;
+        }
         // Teaching, and replaying what was taught.
         if let Some(teach) = super::super::macros::teach(&text) {
             let message = match teach {
@@ -983,6 +988,10 @@ impl Owner {
     /// A command understood but not done ("nothing to undo"): tell the person, and
     /// answer the caller without an error, so the session carries on.
     fn decline(&self, reply: Option<CommandReply>, message: String) {
+        self.answer(reply, message, CommandOutcome::Failed);
+    }
+
+    fn answer(&self, reply: Option<CommandReply>, message: String, outcome: CommandOutcome) {
         // Text, not an error: an error ends a non-interactive session.
         let _ = self.events.send(SessionEvent::Text(format!("{message}\n")));
         match reply {
@@ -990,7 +999,7 @@ impl Owner {
                 let _ = tx.send(Ok(()));
             }
             Some(CommandReply::Terminal(tx)) => {
-                let _ = tx.send(Ok(CommandOutcome::Failed));
+                let _ = tx.send(Ok(outcome));
             }
             None => {}
         }

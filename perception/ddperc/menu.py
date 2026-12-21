@@ -139,6 +139,7 @@ class MenuConfig:
     look_away_ms: int = 700
     quick: list[MenuItem] = field(default_factory=lambda: [MenuItem(**i) for i in DEFAULT_QUICK])  # the Quick page
     macros: Optional[Path] = Path.home() / ".config/deskdive/macros.json"  # step lists taught to DeskDive, also on Quick
+    agents: list[str] = field(default_factory=list)  # coding agents DeskDive says it can start, on Quick
     timeout_ms: int = 15000
 
     @classmethod
@@ -155,7 +156,8 @@ class MenuConfig:
             taught = [n for n in json.loads(self.macros.read_text()) if isinstance(n, str) and n.strip()] if self.macros else []
         except (OSError, ValueError, TypeError):
             taught = []
-        return [*(MenuItem(f"macro:{n}", n.capitalize(), n) for n in sorted(taught)), *self.quick]
+        return [*(MenuItem(f"macro:{n}", n.capitalize(), n) for n in sorted(taught)),
+                *(MenuItem(f"agent:{n}", f"Ask {n.capitalize()}", f"ask {n}") for n in self.agents), *self.quick]
 
 
 def _fits(cx: float, cy: float, r: float, a: float, half: float, screen: tuple[int, int]) -> bool:

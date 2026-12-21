@@ -9,6 +9,7 @@ use tokio::{
     time::Instant,
 };
 
+pub(crate) mod agents;
 pub mod block;
 mod canvas;
 pub mod claim;

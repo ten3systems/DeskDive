@@ -238,6 +238,36 @@ impl DaemonServer {
         let mut tray_avail = self.0.tray.availability();
         let mut watch_tray = true;
         let mut events = self.0.overlay.events();
+        if !self.0.routes.is_empty() {
+            let names = self.0.routes.keys().cloned().collect();
+            let mut jobs = crate::control::agents::host(names);
+            #[cfg(feature = "perception")]
+            crate::perception::send_mode();
+            let server = self.clone();
+            tokio::spawn(async move {
+                while let Some((name, text)) = jobs.recv().await {
+                    // The one who asked may hold the desktop for a moment longer.
+                    let mut taken = server.start_job(name.clone(), text.clone()).await;
+                    for _ in 0..10 {
+                        if !matches!(
+                            taken,
+                            Err(Failure::Busy(_) | Failure::Invalid("session_busy"))
+                        ) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        taken = server.start_job(name.clone(), text.clone()).await;
+                    }
+                    if let Err(e) = taken {
+                        tracing::warn!(?e, "{name} did not take the job");
+                        server
+                            .0
+                            .overlay
+                            .set_companion_outcome(crate::control::CommandOutcome::Failed);
+                    }
+                }
+            });
+        }
         tokio::spawn(async move {
             let Ok(mut changes) = server.control().events().await else {
                 server.0.cancel.cancel();

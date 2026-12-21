@@ -114,7 +114,11 @@ pub(crate) fn send_mode() {
     };
     if *h.connected().borrow() {
         tokio::spawn(async move {
-            let msg = serde_json::json!({"type": "mode", "mode": mode});
+            let agents: Vec<String> = crate::control::agents::names()
+                .iter()
+                .map(|n| crate::control::agents::spoken(n).to_owned())
+                .collect();
+            let msg = serde_json::json!({"type": "mode", "mode": mode, "agents": agents});
             if let Err(e) = h.tell(msg, "mode").await {
                 tracing::warn!("Perception was not told the mode: {e}");
             }

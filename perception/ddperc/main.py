@@ -194,6 +194,7 @@ def main(argv: list[str] | None = None) -> None:
             go_to_sleep("voice")
         elif kind == "mode" and menu:  # DeskDive says which execution mode it is in
             menu.mode = str(msg.get("mode", "standard"))
+            menu.cfg.agents = [n for n in msg.get("agents") or [] if isinstance(n, str) and n]  # coding agents it can start
             bus.emit("mode", sticky="mode", mode=menu.mode)
         elif kind == "targets" and isinstance(msg.get("targets"), list) and not recal and not sleeper.asleep:
             if menu and menu.is_open:

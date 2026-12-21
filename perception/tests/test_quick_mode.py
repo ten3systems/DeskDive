@@ -76,3 +76,10 @@ def test_every_page_fits_on_screen_without_overlap(tmp_path):
                 for b in rs[i + 1:]:
                     assert max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h) >= 0, (page, anchor)
             assert max(abs(r.x + 95 - anchor.x - 120) for r in rs) <= 1200, (page, anchor)
+
+
+def test_quick_page_offers_the_agents_deskdive_can_start():
+    cfg = MenuConfig(macros=None, agents=["codex"])
+    first = cfg.quick_items()[0]
+    assert (first.id, first.label, first.command) == ("agent:codex", "Ask Codex", "ask codex")
+    assert not any(i.id.startswith("agent:") for i in MenuConfig(macros=None).quick_items())
