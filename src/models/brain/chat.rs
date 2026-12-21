@@ -17,6 +17,9 @@ Act only after the user says yes in a later turn.";
 
 /// Chat providers get no other system text, so the brief and the ask-first rule go here.
 fn system(payload: &mut Value) {
+    if !crate::hands_free() {
+        return;
+    }
     payload["messages"].as_array_mut().unwrap().insert(
         0,
         json!({"role":"system","content":format!("You are DeskDive, a desktop assistant. Use the provided tools to carry out the user's request. \

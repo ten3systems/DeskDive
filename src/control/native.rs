@@ -48,7 +48,7 @@ pub(super) fn window_titles() -> Option<String> {
 /// Snap a gaze point (global px) to the centre of the nearest clickable element
 /// through the accessibility tree: eye trackers are off by about a centimetre.
 /// Gives up after 400 ms or when nothing clickable is within 60 px.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "perception"))]
 pub(super) fn snap(x: f64, y: f64, title: Option<&str>) -> Option<(f64, f64, String)> {
     run_snap(
         &[

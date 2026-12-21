@@ -224,14 +224,7 @@ pub fn context_note(
     ))
 }
 
-/// Where the person was looking when they gave the command: global px, and the
-/// window under it (global px x, y, w, h) if known.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CommandGaze {
-    pub x: f64,
-    pub y: f64,
-    pub window: Option<[i64; 4]>,
-}
+pub use crate::desktop::CommandGaze;
 
 /// A look older than this at command time doesn't say what "this" is.
 const COMMAND_GAZE_FRESH: std::time::Duration = std::time::Duration::from_secs(3);

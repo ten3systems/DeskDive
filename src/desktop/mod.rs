@@ -381,3 +381,11 @@ pub enum DesktopError {
     #[error("Desktop operation failed: {0}")]
     Backend(String),
 }
+/// Where the person was looking when they gave the command: global px, and the
+/// window under it (global px x, y, w, h) if known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandGaze {
+    pub x: f64,
+    pub y: f64,
+    pub window: Option<[i64; 4]>,
+}

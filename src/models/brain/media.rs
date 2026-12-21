@@ -33,7 +33,13 @@ impl View {
     /// The focused window's part of the screen, or None to send the whole screen
     /// (no focused window, unknown bounds, or a window that fills the screen).
     pub(crate) fn of(o: &crate::desktop::Observation) -> Option<Self> {
-        Self::around(o, crate::perception::command_gaze())
+        if !crate::hands_free() {
+            return None;
+        }
+        #[cfg(feature = "perception")]
+        return Self::around(o, crate::perception::command_gaze());
+        #[cfg(not(feature = "perception"))]
+        Self::around(o, None)
     }
 
     /// With a gaze at command time: the window under the gaze (focused or not),
@@ -41,7 +47,7 @@ impl View {
     /// the focused window.
     pub(crate) fn around(
         o: &crate::desktop::Observation,
-        gaze: Option<crate::perception::CommandGaze>,
+        gaze: Option<crate::desktop::CommandGaze>,
     ) -> Option<Self> {
         let b = o.bounds;
         if b.width == 0 || b.height == 0 {
@@ -120,7 +126,7 @@ impl View {
 
     /// An image fraction to a screen fraction. Out-of-range input is left alone
     /// so validation still rejects it.
-    pub(crate) fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(crate) fn to_screen(self, x: f64, y: f64) -> (f64, f64) {
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             return (x, y);
         }
@@ -285,8 +291,8 @@ mod view_tests {
 #[cfg(test)]
 mod gaze_view_tests {
     use super::View;
+    use crate::desktop::CommandGaze;
     use crate::desktop::{Observation, Rect, WindowInfo};
-    use crate::perception::CommandGaze;
 
     fn obs() -> Observation {
         Observation {

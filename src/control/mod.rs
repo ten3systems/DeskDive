@@ -556,6 +556,7 @@ enum Request {
         Reply<ResultMsg>,
     ),
     /// See [`ControlHandle::act_for_person`].
+    #[cfg_attr(not(feature = "perception"), allow(dead_code))]
     ForPerson(Envelope, Update, Reply<ResultMsg>),
 }
 

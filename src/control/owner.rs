@@ -969,7 +969,8 @@ impl Owner {
                 // A target the model named but the screen doesn't have is the model's
                 // mistake: it gets the error back to try again, rather than pausing.
                 if let Err(error) = &result
-                    && !matches!(error, ControlError::Model(ModelError::Protocol(_)))
+                    && !(crate::hands_free()
+                        && matches!(error, ControlError::Model(ModelError::Protocol(_))))
                 {
                     self.pause_with_error(error).await;
                 }
@@ -1327,9 +1328,7 @@ impl Owner {
                 || self.client_observation.is_some(),
             // The person's own command covers the planner's steps for it,
             // never an outside (MCP) caller's request.
-            asked: reply
-                .caller
-                .is_none()
+            asked: (reply.caller.is_none() && crate::hands_free())
                 .then(|| self.hud_command.clone())
                 .flatten(),
         };
@@ -1400,6 +1399,7 @@ impl Owner {
                 } else {
                     None
                 };
+                let acts = acts && crate::hands_free();
                 let inverse = acts
                     .then(|| {
                         undo::inverse(

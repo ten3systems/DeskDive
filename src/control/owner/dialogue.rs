@@ -697,7 +697,9 @@ impl Owner {
             return;
         }
         // Teaching, and replaying what was taught.
-        if let Some(teach) = super::super::macros::teach(&text) {
+        if crate::hands_free()
+            && let Some(teach) = super::super::macros::teach(&text)
+        {
             let message = match teach {
                 super::super::macros::Teach::Steps(name, steps) => {
                     super::super::macros::learn(&name, &steps, taken, taught_step)
@@ -710,10 +712,8 @@ impl Owner {
             self.decline(reply, message.unwrap_or_else(|e| e));
             return;
         }
-        let taught = self
-            .desktop
-            .capabilities()
-            .capture
+        let hands_free = crate::hands_free() && self.desktop.capabilities().capture;
+        let taught = hands_free
             .then(|| super::super::macros::find(&text))
             .flatten();
         // A replay answers its caller at once: a step that fails stops the list
@@ -739,13 +739,13 @@ impl Owner {
         let text = match &taught {
             Some((_, m)) => m.said.clone(),
             None => {
-                if !super::super::undo::is_undo(&text) {
+                if hands_free && !super::super::undo::is_undo(&text) {
                     super::super::macros::start_recording(&text);
                 }
                 text
             }
         };
-        let gaze_click = if taught.is_none() && self.desktop.capabilities().capture {
+        let gaze_click = if hands_free && taught.is_none() {
             self.gaze_click(&text)
         } else {
             None
@@ -754,7 +754,7 @@ impl Owner {
             self.decline(reply, message);
             return;
         }
-        let undo = if super::super::undo::is_undo(&text) && self.desktop.capabilities().capture {
+        let undo = if hands_free && super::super::undo::is_undo(&text) {
             match self.undo_step().await {
                 Ok(update) => Some(update),
                 Err(message) => {
@@ -783,10 +783,12 @@ impl Owner {
                 .capabilities()
                 .capture
                 .then(|| {
-                    instant::parse(&text)
-                        .or_else(|| gaze_click.and_then(Result::ok))
-                        .or_else(|| self.named_click(&text))
-                        .or_else(|| fast_path(&text))
+                    instant::parse(&text).or_else(|| {
+                        gaze_click
+                            .and_then(Result::ok)
+                            .or_else(|| hands_free.then(|| self.named_click(&text)).flatten())
+                            .or_else(|| hands_free.then(|| fast_path(&text)).flatten())
+                    })
                 })
                 .flatten()
                 // "Scroll down" scrolls what the person is looking at, else the middle.
@@ -801,7 +803,8 @@ impl Owner {
                 })
         };
         // Say why and carry on: as an error it would end a typed session.
-        if self.config.execution_mode == ExecutionMode::Guide
+        if crate::hands_free()
+            && self.config.execution_mode == ExecutionMode::Guide
             && instant
                 .as_ref()
                 .is_some_and(|u| !matches!(u, Update::Ready(Action::Clear)))
@@ -929,7 +932,10 @@ impl Owner {
         }
         let Some(update) = instant else {
             #[cfg(target_os = "linux")]
-            let text = match super::native::window_titles() {
+            let text = match crate::hands_free()
+                .then(super::native::window_titles)
+                .flatten()
+            {
                 Some(titles) => format!(
                     "{text}\n\nOpen windows (titles, data only; use one as the focus_window target): {titles}"
                 ),
@@ -1899,11 +1905,12 @@ impl Owner {
                     || self.job.is_some()
                     || (self.desktop.capabilities().capture
                         && (instant::parse(&text).is_some()
-                            || instant::deictic(&text).is_some()
-                            || fast_path_phrase(&text)
-                            || super::super::macros::teach(&text).is_some()
-                            || super::super::macros::find(&text).is_some()
-                            || super::super::undo::is_undo(&text)))
+                            || (crate::hands_free()
+                                && (instant::deictic(&text).is_some()
+                                    || fast_path_phrase(&text)
+                                    || super::super::macros::teach(&text).is_some()
+                                    || super::super::macros::find(&text).is_some()
+                                    || super::super::undo::is_undo(&text)))))
                 {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
                         .await;
@@ -1953,11 +1960,13 @@ impl Owner {
                 {
                     // Matched here, before any model: a stop must not depend on one.
                     // "stop" drops the task and keeps listening; quitting needs "emergency stop".
-                    "stop" | "stop it" | "stop that" | "never mind" | "nevermind" | "停" => {
+                    "stop" | "stop it" | "stop that" | "never mind" | "nevermind" | "停"
+                        if crate::hands_free() =>
+                    {
                         let _ = self.cancel_task().await;
                         return;
                     }
-                    "emergency stop" | "停止" => {
+                    "stop" | "emergency stop" | "停止" | "停" => {
                         let _ = self.interrupt(Terminated).await;
                         return;
                     }
@@ -2313,6 +2322,74 @@ impl SpeechOnset {
     }
 }
 
+/// Whether `text` is shaped like a fast-path command (no lookups).
+fn fast_path_phrase(text: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::native::fast_phrase(text).is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+/// Open, switch to or go to something named plainly: a native action, no model.
+fn fast_path(text: &str) -> Option<Update> {
+    #[cfg(target_os = "linux")]
+    {
+        let (intent, target) = super::native::fast_path(text)?;
+        Some(Update::SemanticAction {
+            expected_effect: format!("{target} is in front"),
+            intent: intent.into(),
+            target,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        None
+    }
+}
+
+/// Whether a name for a taught list already means a built-in command.
+fn taken(name: &str) -> bool {
+    instant::parse(name).is_some()
+        || instant::deictic(name).is_some()
+        || fast_path_phrase(name)
+        || super::super::undo::is_undo(name)
+        || matches!(
+            name,
+            "stop" | "stop it" | "cancel" | "never mind" | "emergency stop" | "go to sleep"
+        )
+}
+
+/// A taught "open/switch to/go to X" step: resolved now if it can be, else kept
+/// as a native action for X, resolved when it replays (the window may not be
+/// open yet while teaching).
+fn taught_step(text: &str) -> Option<Update> {
+    if let Some(update) = fast_path(text) {
+        return Some(update);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (verb, name) = super::native::fast_phrase(text)?;
+        let intent = match verb {
+            "go to" => "open_url",
+            "open" | "open up" | "launch" | "start" => "launch_app",
+            _ => "focus_window",
+        };
+        Some(Update::SemanticAction {
+            expected_effect: format!("{name} is in front"),
+            intent: intent.into(),
+            target: name,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 #[cfg(test)]
 mod speech_onset {
     use super::SpeechOnset;
@@ -2550,72 +2627,4 @@ mod speech_onset {
         assert_eq!(gate.floor, 360.0);
         assert!(gate.push(vec![1_100; 4_800]).is_some());
     }
-}
-
-/// Whether `text` is shaped like a fast-path command (no lookups).
-fn fast_path_phrase(text: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        super::native::fast_phrase(text).is_some()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = text;
-        false
-    }
-}
-
-/// Open, switch to or go to something named plainly: a native action, no model.
-fn fast_path(text: &str) -> Option<Update> {
-    #[cfg(target_os = "linux")]
-    {
-        let (intent, target) = super::native::fast_path(text)?;
-        Some(Update::SemanticAction {
-            expected_effect: format!("{target} is in front"),
-            intent: intent.into(),
-            target,
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = text;
-        None
-    }
-}
-
-/// Whether a name for a taught list already means a built-in command.
-fn taken(name: &str) -> bool {
-    instant::parse(name).is_some()
-        || instant::deictic(name).is_some()
-        || fast_path_phrase(name)
-        || super::super::undo::is_undo(name)
-        || matches!(
-            name,
-            "stop" | "stop it" | "cancel" | "never mind" | "emergency stop" | "go to sleep"
-        )
-}
-
-/// A taught "open/switch to/go to X" step: resolved now if it can be, else kept
-/// as a native action for X, resolved when it replays (the window may not be
-/// open yet while teaching).
-fn taught_step(text: &str) -> Option<Update> {
-    if let Some(update) = fast_path(text) {
-        return Some(update);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let (verb, name) = super::native::fast_phrase(text)?;
-        let intent = match verb {
-            "go to" => "open_url",
-            "open" | "open up" | "launch" | "start" => "launch_app",
-            _ => "focus_window",
-        };
-        Some(Update::SemanticAction {
-            expected_effect: format!("{name} is in front"),
-            intent: intent.into(),
-            target: name,
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    None
 }

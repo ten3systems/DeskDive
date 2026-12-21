@@ -478,11 +478,12 @@ impl Work {
                     }
                     name @ ("open_url" | "launch_app" | "focus_window") => {
                         self.wait(native::launch(name, &target)).await?;
-                        predicate = Some(match name {
-                            "focus_window" => OsPredicate::WindowTitleContains(target),
-                            "launch_app" => OsPredicate::WindowOpened(target),
-                            _ => OsPredicate::WindowOpened(String::new()),
-                        });
+                        predicate = match name {
+                            "focus_window" => Some(OsPredicate::WindowTitleContains(target)),
+                            _ if !crate::hands_free() => None,
+                            "launch_app" => Some(OsPredicate::WindowOpened(target)),
+                            _ => Some(OsPredicate::WindowOpened(String::new())),
+                        };
                         let receipt = Receipt {
                             observation_id: id,
                             started_at,
@@ -549,7 +550,7 @@ impl Work {
             _ => return Ok(ResultMsg::Failed("Unsupported action".into())),
         };
         // Native actions (launch, focus, open a page) are checked even when instant.
-        if (instant && predicate.is_none()) || effect.is_empty() {
+        if (instant && !(crate::hands_free() && predicate.is_some())) || effect.is_empty() {
             let grounding =
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
@@ -560,7 +561,9 @@ impl Work {
         };
         // Windows open and take focus a moment after the command returns: wait for
         // the OS evidence (up to 3 s) rather than judging the first frame.
-        if let Some(predicate) = &predicate {
+        if crate::hands_free()
+            && let Some(predicate) = &predicate
+        {
             for _ in 0..12 {
                 let probe = Check {
                     target_roi,
