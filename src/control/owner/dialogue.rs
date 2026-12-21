@@ -693,7 +693,7 @@ impl Owner {
             self.desktop
                 .capabilities()
                 .capture
-                .then(|| instant::parse(&text))
+                .then(|| instant::parse(&text).or_else(|| self.gaze_click(&text)))
                 .flatten()
         };
         let external_voice_grant = origin == CommandOrigin::CommittedSpeech
@@ -838,6 +838,31 @@ impl Owner {
             },
         )
         .await;
+    }
+
+    /// "Click this" at the fresh gaze point, as a fraction of the last capture.
+    pub(super) fn gaze_click(&self, text: &str) -> Option<Update> {
+        #[cfg(feature = "perception")]
+        {
+            let bounds = self
+                .last
+                .as_ref()
+                .map(|o| o.bounds)
+                .or(*super::work::SEEN_BOUNDS.lock().unwrap())?;
+            let gaze = crate::perception::shared()?
+                .gaze()
+                .filter(|g| g.at.elapsed() <= Duration::from_secs(3))?;
+            let nx = (gaze.x - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
+            let ny = (gaze.y - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
+            let point = ((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny))
+                .then_some(NormPoint { x: nx, y: ny });
+            instant::deictic_click(text, point)
+        }
+        #[cfg(not(feature = "perception"))]
+        {
+            let _ = text;
+            None
+        }
     }
 
     pub(super) fn prepare_brain(&mut self, input: BrainInput, reply: Option<Reply<()>>) {
@@ -1586,7 +1611,8 @@ impl Owner {
                     .append(format!("user: {text}"));
                 if self.status.state == Running
                     || self.job.is_some()
-                    || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
+                    || (self.desktop.capabilities().capture
+                        && (instant::parse(&text).is_some() || self.gaze_click(&text).is_some()))
                 {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
                         .await;

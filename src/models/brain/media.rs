@@ -21,30 +21,88 @@ pub(crate) struct View {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// Where the person was looking, as fractions of the crop: a ring is drawn there.
+    pub mark: Option<(f64, f64)>,
 }
+
+/// The crop around a gaze point when the window under it is wider or taller:
+/// big enough for context, small enough to stay sharp at the planner's image size.
+const GAZE_BOX: (i64, i64) = (1600, 1000);
 
 impl View {
     /// The focused window's part of the screen, or None to send the whole screen
     /// (no focused window, unknown bounds, or a window that fills the screen).
     pub(crate) fn of(o: &crate::desktop::Observation) -> Option<Self> {
-        let win = o.active_window.as_ref()?.bounds?;
+        Self::around(o, crate::perception::command_gaze())
+    }
+
+    /// With a gaze at command time: the window under the gaze (focused or not),
+    /// narrowed to a box around the gaze if the window is bigger. Without one:
+    /// the focused window.
+    pub(crate) fn around(
+        o: &crate::desktop::Observation,
+        gaze: Option<crate::perception::CommandGaze>,
+    ) -> Option<Self> {
         let b = o.bounds;
-        let x0 = win.x.max(b.x);
-        let y0 = win.y.max(b.y);
-        let x1 = (i64::from(win.x) + i64::from(win.width)).min(i64::from(b.x) + i64::from(b.width));
-        let y1 =
-            (i64::from(win.y) + i64::from(win.height)).min(i64::from(b.y) + i64::from(b.height));
-        let (w, h) = (x1 - i64::from(x0), y1 - i64::from(y0));
-        if w < 200 || h < 150 || b.width == 0 || b.height == 0 {
+        if b.width == 0 || b.height == 0 {
+            return None;
+        }
+        let screen = [
+            i64::from(b.x),
+            i64::from(b.y),
+            i64::from(b.x) + i64::from(b.width),
+            i64::from(b.y) + i64::from(b.height),
+        ];
+        let gaze = gaze.filter(|g| {
+            (screen[0] as f64..screen[2] as f64).contains(&g.x)
+                && (screen[1] as f64..screen[3] as f64).contains(&g.y)
+        });
+        let [x0, y0, x1, y1] = match gaze {
+            Some(g) => {
+                let (gx, gy) = (g.x as i64, g.y as i64);
+                let [wx0, wy0, wx1, wy1] = match g.window {
+                    Some([x, y, w, h]) => [
+                        x.max(screen[0]),
+                        y.max(screen[1]),
+                        (x + w).min(screen[2]),
+                        (y + h).min(screen[3]),
+                    ],
+                    None => screen,
+                };
+                let fit = |lo: i64, hi: i64, at: i64, size: i64| {
+                    if hi - lo <= size {
+                        (lo, hi)
+                    } else {
+                        let start = (at - size / 2).clamp(lo, hi - size);
+                        (start, start + size)
+                    }
+                };
+                let (x0, x1) = fit(wx0, wx1, gx, GAZE_BOX.0);
+                let (y0, y1) = fit(wy0, wy1, gy, GAZE_BOX.1);
+                [x0, y0, x1, y1]
+            }
+            None => {
+                let win = o.active_window.as_ref()?.bounds?;
+                [
+                    i64::from(win.x).max(screen[0]),
+                    i64::from(win.y).max(screen[1]),
+                    (i64::from(win.x) + i64::from(win.width)).min(screen[2]),
+                    (i64::from(win.y) + i64::from(win.height)).min(screen[3]),
+                ]
+            }
+        };
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 200 || h < 150 {
             return None;
         }
         let view = Self {
-            x: f64::from(x0 - b.x) / f64::from(b.width),
-            y: f64::from(y0 - b.y) / f64::from(b.height),
+            x: (x0 - screen[0]) as f64 / f64::from(b.width),
+            y: (y0 - screen[1]) as f64 / f64::from(b.height),
             w: w as f64 / f64::from(b.width),
             h: h as f64 / f64::from(b.height),
+            mark: gaze.map(|g| ((g.x - x0 as f64) / w as f64, (g.y - y0 as f64) / h as f64)),
         };
-        (view.w * view.h < 0.9).then_some(view)
+        (view.w * view.h < 0.9 || view.mark.is_some()).then_some(view)
     }
 
     pub(crate) fn crop(&self, frame: &RgbaImage) -> RgbaImage {
@@ -53,7 +111,11 @@ impl View {
         let y = (self.y * fh).round() as u32;
         let w = ((self.w * fw).round() as u32).clamp(1, frame.width() - x.min(frame.width() - 1));
         let h = ((self.h * fh).round() as u32).clamp(1, frame.height() - y.min(frame.height() - 1));
-        image::imageops::crop_imm(frame, x, y, w, h).to_image()
+        let mut out = image::imageops::crop_imm(frame, x, y, w, h).to_image();
+        if let Some((mx, my)) = self.mark {
+            ring(&mut out, mx * f64::from(w), my * f64::from(h));
+        }
+        out
     }
 
     /// An image fraction to a screen fraction. Out-of-range input is left alone
@@ -63,6 +125,30 @@ impl View {
             return (x, y);
         }
         (self.x + x * self.w, self.y + y * self.h)
+    }
+}
+
+/// A red ring with a dark outline, visible on light and dark windows.
+fn ring(img: &mut RgbaImage, cx: f64, cy: f64) {
+    let (w, h) = img.dimensions();
+    let r = (f64::from(w.max(h)) / 60.0).clamp(14.0, 36.0);
+    let (x0, x1) = (
+        ((cx - r - 4.0).max(0.0)) as u32,
+        ((cx + r + 5.0) as u32).min(w),
+    );
+    let (y0, y1) = (
+        ((cy - r - 4.0).max(0.0)) as u32,
+        ((cy + r + 5.0) as u32).min(h),
+    );
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let d = ((f64::from(x) - cx).powi(2) + (f64::from(y) - cy).powi(2)).sqrt();
+            if (d - r).abs() <= 2.0 {
+                img.put_pixel(x, y, image::Rgba([255, 32, 32, 255]));
+            } else if (d - r).abs() <= 3.5 {
+                img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
     }
 }
 
@@ -184,6 +270,7 @@ mod view_tests {
             y: 0.25,
             w: 0.25,
             h: 0.5,
+            mark: None,
         };
         assert_eq!(v.to_screen(0.0, 0.0), (0.5, 0.25));
         assert_eq!(v.to_screen(1.0, 1.0), (0.75, 0.75));
@@ -192,5 +279,63 @@ mod view_tests {
         assert_eq!(v.to_screen(69.0, 0.5), (69.0, 0.5));
         let frame = image::RgbaImage::new(5120, 1440);
         assert_eq!(v.crop(&frame).dimensions(), (1280, 720));
+    }
+}
+
+#[cfg(test)]
+mod gaze_view_tests {
+    use super::View;
+    use crate::desktop::{Observation, Rect, WindowInfo};
+    use crate::perception::CommandGaze;
+
+    fn obs() -> Observation {
+        Observation {
+            observation_id: 1,
+            captured_at: tokio::time::Instant::now(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 5120,
+                height: 1440,
+            },
+            frame: std::sync::Arc::new(image::RgbaImage::new(5120, 1440)),
+            monitors: vec![],
+            active_window: Some(WindowInfo {
+                id: "1".into(),
+                title: "focused".into(),
+                app: None,
+                editable: None,
+                bounds: Some(Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 800,
+                }),
+            }),
+            pointer: None,
+        }
+    }
+
+    #[test]
+    fn gaze_crops_the_window_looked_at_not_the_focused_one() {
+        // Looking at an unfocused 2560x1440 window on the right, at (3840, 700).
+        let g = CommandGaze {
+            x: 3840.0,
+            y: 700.0,
+            window: Some([2560, 0, 2560, 1440]),
+        };
+        let v = View::around(&obs(), Some(g)).unwrap();
+        // A 1600x1000 box centred on the gaze, inside that window.
+        assert_eq!((v.x * 5120.0, v.w * 5120.0), (3040.0, 1600.0));
+        assert_eq!((v.y * 1440.0, v.h * 1440.0), (200.0, 1000.0));
+        assert_eq!(v.mark, Some((0.5, 0.5)));
+        // A point at the ring maps back to the gaze on screen.
+        let (x, y) = v.to_screen(0.5, 0.5);
+        assert!((x * 5120.0 - 3840.0).abs() < 1e-6 && (y * 1440.0 - 700.0).abs() < 1e-6);
+        let img = v.crop(&image::RgbaImage::new(5120, 1440));
+        assert_eq!(img.dimensions(), (1600, 1000));
+        // No gaze: the focused window.
+        let f = View::around(&obs(), None).unwrap();
+        assert_eq!((f.w * 5120.0, f.h * 1440.0, f.mark), (1000.0, 800.0, None));
     }
 }

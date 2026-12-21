@@ -195,6 +195,42 @@ pub fn context_note(
     ))
 }
 
+/// Where the person was looking when they gave the command: global px, and the
+/// window under it (global px x, y, w, h) if known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandGaze {
+    pub x: f64,
+    pub y: f64,
+    pub window: Option<[i64; 4]>,
+}
+
+/// A look older than this at command time doesn't say what "this" is.
+const COMMAND_GAZE_FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+static COMMAND_GAZE: std::sync::Mutex<Option<CommandGaze>> = std::sync::Mutex::new(None);
+
+/// The gaze of the command in progress, for cropping the planner's screenshot.
+pub fn command_gaze() -> Option<CommandGaze> {
+    *COMMAND_GAZE.lock().unwrap()
+}
+
+fn set_command_gaze(g: Option<&GazeContext>) {
+    let gaze = g
+        .filter(|g| g.at.elapsed() <= COMMAND_GAZE_FRESH)
+        .map(|g| CommandGaze {
+            x: g.x,
+            y: g.y,
+            window: g
+                .window
+                .as_ref()
+                .and_then(|w| w.get("rect")?.as_array().cloned())
+                .and_then(|r| {
+                    let v: Vec<i64> = r.iter().filter_map(|v| v.as_i64()).collect();
+                    <[i64; 4]>::try_from(v).ok()
+                }),
+        });
+    *COMMAND_GAZE.lock().unwrap() = gaze;
+}
+
 /// Append perception context to a spoken or typed request.
 pub fn annotate_prompt(input: crate::models::BrainInput) -> crate::models::BrainInput {
     use crate::models::BrainInput;
@@ -202,9 +238,21 @@ pub fn annotate_prompt(input: crate::models::BrainInput) -> crate::models::Brain
         return input;
     };
     let Some(h) = shared().filter(|_| context_to_model()) else {
+        set_command_gaze(None);
         return BrainInput::Text(text);
     };
-    match context_note(h.gaze().as_ref(), h.expression().as_ref()) {
+    let gaze = h.gaze();
+    set_command_gaze(gaze.as_ref());
+    let mut note = context_note(gaze.as_ref(), h.expression().as_ref());
+    if command_gaze().is_some() {
+        let ring = "The screenshot is cropped around where the user is looking, and a red ring marks the spot. \
+            \"This\", \"that\", \"here\" or a click with no named target mean the item under the ring.";
+        note = Some(match note {
+            Some(n) => format!("{n}\n{ring}"),
+            None => ring.to_string(),
+        });
+    }
+    match note {
         Some(note) => BrainInput::Text(format!("{text}\n\n{note}")),
         None => BrainInput::Text(text),
     }

@@ -314,6 +314,13 @@ pub(super) fn clean_window(w: &Option<serde_json::Value>) -> Option<serde_json::
     if let Some(f) = w.get("focused").and_then(|v| v.as_bool()) {
         out.insert("focused".into(), f.into());
     }
+    // Global px [x, y, w, h]; numbers only.
+    if let Some(r) = w.get("rect").and_then(|v| v.as_array())
+        && r.len() == 4
+        && r.iter().all(|v| v.as_i64().is_some())
+    {
+        out.insert("rect".into(), serde_json::Value::Array(r.clone()));
+    }
     (!out.is_empty()).then_some(serde_json::Value::Object(out))
 }
 

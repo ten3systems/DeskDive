@@ -33,6 +33,40 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     Some(Update::Ready(action))
 }
 
+/// "Click this" (or "click", "click here", "double click that", "right click it"):
+/// the click goes where the person is looking, with no model in between. `gaze`
+/// is the point as a fraction of the screen, if the eye tracker has a fresh one.
+pub(super) fn deictic_click(text: &str, gaze: Option<NormPoint>) -> Option<Update> {
+    let phrase = text
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (button, count, rest) = if let Some(rest) = phrase.strip_prefix("double click") {
+        (crate::desktop::MouseButton::Left, 2, rest)
+    } else if let Some(rest) = phrase.strip_prefix("right click") {
+        (crate::desktop::MouseButton::Right, 1, rest)
+    } else {
+        (
+            crate::desktop::MouseButton::Left,
+            1,
+            phrase.strip_prefix("click")?,
+        )
+    };
+    if !matches!(
+        rest.trim(),
+        "" | "this" | "that" | "here" | "it" | "there" | "on this" | "on that" | "on it"
+    ) {
+        return None;
+    }
+    Some(Update::Ready(Action::Click {
+        target: Target::Point(gaze?),
+        button,
+        count,
+    }))
+}
+
 /// "Go to sleep", said on its own: close the microphone and stop watching.
 #[cfg(feature = "perception")]
 pub(super) fn is_sleep(text: &str) -> bool {
@@ -372,5 +406,30 @@ mod tests {
             assert_eq!(parse_browser(text, Some(&window)), None);
             assert_eq!(parse_browser(text, None), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod deictic_tests {
+    use super::*;
+
+    #[test]
+    fn click_this_goes_to_the_gaze_and_nothing_else_matches() {
+        let g = Some(NormPoint { x: 0.1, y: 0.2 });
+        for said in ["click", "Click this.", "click on that", "click here"] {
+            assert!(
+                matches!(
+                    deictic_click(said, g),
+                    Some(Update::Ready(Action::Click { count: 1, .. }))
+                ),
+                "{said}"
+            );
+        }
+        assert!(matches!(
+            deictic_click("double click that", g),
+            Some(Update::Ready(Action::Click { count: 2, .. }))
+        ));
+        assert!(deictic_click("click the save button", g).is_none());
+        assert!(deictic_click("click this", None).is_none());
     }
 }

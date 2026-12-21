@@ -554,6 +554,7 @@ impl<C: Codec> Brain for Client<C> {
                     history.epoch.offer(&o, revision, &mut scene);
                     let vision = &client.config.vision;
                     view = media::View::of(&o);
+                    tracing::debug!(?view, gaze = ?crate::perception::command_gaze(), "planner view");
                     let frame = match &view {
                         Some(v) => std::sync::Arc::new(v.crop(&o.frame)),
                         None => o.frame,

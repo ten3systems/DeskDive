@@ -50,6 +50,10 @@ impl VerifyBudget {
     }
 }
 
+/// The bounds of the latest capture: where a gaze point (global px) lands as a fraction.
+pub(super) static SEEN_BOUNDS: std::sync::Mutex<Option<crate::desktop::Rect>> =
+    std::sync::Mutex::new(None);
+
 impl Work {
     // A short advisory call may expire independently of the enclosing action.
     pub(super) async fn decide<T>(
@@ -143,6 +147,7 @@ impl Work {
 
     pub async fn capture(&mut self, request: CaptureRequest) -> Result<Observation, ControlError> {
         let observation = self.capture_raw(request.clone(), None).await?;
+        *SEEN_BOUNDS.lock().unwrap() = Some(observation.bounds);
         self.capture_request = request;
         self.last = Some(observation.clone());
         Ok(observation)
