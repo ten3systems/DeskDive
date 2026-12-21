@@ -45,6 +45,43 @@ pub(super) fn window_titles() -> Option<String> {
     (!titles.is_empty()).then(|| serde_json::json!(titles).to_string())
 }
 
+/// Snap a gaze point (global px) to the centre of the nearest clickable element
+/// through the accessibility tree: eye trackers are off by about a centimetre.
+/// Gives up after 400 ms or when nothing clickable is within 60 px.
+#[cfg(target_os = "linux")]
+pub(super) fn snap(x: f64, y: f64, title: Option<&str>) -> Option<(f64, f64, String)> {
+    const SCRIPT: &str = include_str!("../../perception/scripts/snap.py");
+    let mut cmd = std::process::Command::new("/usr/bin/python3");
+    cmd.args([
+        "-I",
+        "-c",
+        SCRIPT,
+        &format!("{x:.0}"),
+        &format!("{y:.0}"),
+        "60",
+    ])
+    .arg(title.unwrap_or("").to_lowercase())
+    .stdin(Stdio::null())
+    .stderr(Stdio::null())
+    .stdout(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let start = std::time::Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if start.elapsed() > std::time::Duration::from_millis(400) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.trim().splitn(3, ' ');
+    let sx = parts.next()?.parse().ok()?;
+    let sy = parts.next()?.parse().ok()?;
+    Some((sx, sy, parts.next().unwrap_or("").to_string()))
+}
+
 /// Open windows as (title, class) from `wmctrl -lx`.
 #[cfg(target_os = "linux")]
 fn windows() -> Vec<(String, String)> {

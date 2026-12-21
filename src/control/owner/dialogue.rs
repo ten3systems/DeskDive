@@ -860,8 +860,27 @@ impl Owner {
             let gaze = crate::perception::shared()?
                 .gaze()
                 .filter(|g| g.at.elapsed() <= Duration::from_secs(3))?;
-            let nx = (gaze.x - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
-            let ny = (gaze.y - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
+            // Only a phrase that is a gaze click pays for the snap lookup.
+            instant::deictic_click(text, Some(NormPoint { x: 0.5, y: 0.5 }))?;
+            #[cfg(target_os = "linux")]
+            let (gx, gy) = {
+                let title = gaze
+                    .window
+                    .as_ref()
+                    .and_then(|w| w.get("title"))
+                    .and_then(|t| t.as_str());
+                match super::native::snap(gaze.x, gaze.y, title) {
+                    Some((sx, sy, what)) => {
+                        tracing::info!("Gaze click snapped to {what}");
+                        (sx, sy)
+                    }
+                    None => (gaze.x, gaze.y),
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (gx, gy) = (gaze.x, gaze.y);
+            let nx = (gx - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
+            let ny = (gy - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
             let point = ((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny))
                 .then_some(NormPoint { x: nx, y: ny });
             instant::deictic_click(text, point)

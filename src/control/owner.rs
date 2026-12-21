@@ -1322,8 +1322,10 @@ impl Owner {
             visual_context: self.last.is_none()
                 || self.dialogue.is_some()
                 || self.client_observation.is_some(),
+            // The person's own command covers the planner's steps for it,
+            // never an outside (MCP) caller's request.
             asked: reply
-                .tool
+                .caller
                 .is_none()
                 .then(|| self.hud_command.clone())
                 .flatten(),

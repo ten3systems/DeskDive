@@ -76,6 +76,12 @@ impl SafetyAdmission {
     ) -> Result<AdmissionDecision, ControlError> {
         super::ControlValidation::update(update)?;
         let mode = work.ctx.execution_mode;
+        tracing::debug!(
+            ?mode,
+            asked = self.asked.is_some(),
+            repeated = self.repeated,
+            "admission"
+        );
         if mode == ExecutionMode::Guide {
             return Ok(AdmissionDecision::Block(
                 "Desktop input is disabled in Guide mode".into(),
