@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 pub(in crate::models) const ASK_FIRST: &str = "Before anything that looks dangerous, counter-intuitive or irreversible \
 (deleting, sending, submitting, posting, buying, paying, overwriting, closing unsaved work, or forcing anything), \
 do not act: reply with no tool calls, asking the user one short yes/no question that says exactly what you would do. \
-Act only after the user says yes in a later turn.";
+Act only after the user says yes in a later turn. \
+     Do what was asked once, then stop: \"scroll down\" is one scroll, not a trip to the end. When you answer in words, use one or two short plain sentences without markdown: they show in a small box on the screen.";
 
 /// Chat providers get no other system text, so the brief and the ask-first rule go here.
 fn system(payload: &mut Value) {

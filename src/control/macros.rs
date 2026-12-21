@@ -195,10 +195,12 @@ pub(super) fn learn(
         })?);
     }
     store(name, format!("{name}: {steps}"), out.clone())?;
-    Ok(format!(
-        "Learned \"{name}\" ({} steps). Say \"{name}\" to run it.",
-        out.len()
-    ))
+    Ok(learned(name, out.len()))
+}
+
+fn learned(name: &str, steps: usize) -> String {
+    let s = if steps == 1 { "" } else { "s" };
+    format!("Learned \"{name}\" ({steps} step{s}). Say \"{name}\" to run it.")
 }
 
 /// Learn NAME as the steps of the last command that went through.
@@ -209,10 +211,7 @@ pub(super) fn learn_last(name: &str, taken: impl Fn(&str) -> bool) -> Result<Str
         return Err("There's nothing to remember yet: no steps ran in the last command.".into());
     }
     store(name, said, steps.clone())?;
-    Ok(format!(
-        "Learned \"{name}\" ({} steps). Say \"{name}\" to run it.",
-        steps.len()
-    ))
+    Ok(learned(name, steps.len()))
 }
 
 pub(super) fn forget(name: &str) -> Result<String, String> {

@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> None:
         elif kind == "state":  # what DeskDive is doing, for the dot and the Pause and Mute labels
             state, muted = str(msg.get("state", "")), bool(msg.get("muted"))
             if menu:
-                menu.paused, menu.muted = state == "paused", muted
+                menu.paused, menu.muted = state in ("paused", "terminated"), muted
             bus.emit("state", sticky="state", state=state, muted=muted)
         elif kind == "say" and isinstance(msg.get("text"), str):
             bus.emit("say", text=msg["text"][:400])

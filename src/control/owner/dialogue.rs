@@ -780,8 +780,13 @@ impl Owner {
             first
         } else if undo.is_some() {
             undo
-        } else if hands_free && let Some((window, words)) = type_into(&text) {
-            queued = Some([words].into());
+        } else if hands_free
+            && let Some((window, then)) = type_into(&text).or_else(|| self.scroll_in(&text))
+        {
+            queued = Some([then].into());
+            Some(window)
+        } else if hands_free && let Some((window, then)) = browse(&text) {
+            queued = Some(then.into());
             Some(window)
         } else if origin == CommandOrigin::CommittedSpeech
             && let Some(literal) = dictation(&text)
@@ -1006,6 +1011,43 @@ impl Owner {
         }
     }
 
+    /// A desktop position as a fraction of the captured screen; None when off it.
+    #[cfg(target_os = "linux")]
+    fn on_screen(&self, x: f64, y: f64) -> Option<NormPoint> {
+        let bounds = self
+            .last
+            .as_ref()
+            .map(|o| o.bounds)
+            .or(*super::work::SEEN_BOUNDS.lock().unwrap())
+            .or_else(super::native::screen_bounds)?;
+        let x = (x - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
+        let y = (y - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
+        ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)).then_some(NormPoint { x, y })
+    }
+
+    /// "Scroll down in the text editor": bring that window forward, then scroll it.
+    fn scroll_in(&self, text: &str) -> Option<(Update, Update)> {
+        #[cfg(target_os = "linux")]
+        {
+            let (words, window) = in_window(text)?;
+            let Update::Ready(Action::Scroll { delta, .. }) = instant::parse(words)? else {
+                return None;
+            };
+            let focus = fast_path(&format!("focus {window}"))?;
+            let Update::SemanticAction { target: title, .. } = &focus else {
+                return None;
+            };
+            let (x, y) = super::native::window_centre(title)?;
+            let target = Target::Point(self.on_screen(x, y)?);
+            Some((focus, Update::Ready(Action::Scroll { target, delta })))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = text;
+            None
+        }
+    }
+
     /// "Click the Search menu" on a control found by name in the focused window's
     /// accessibility tree: no screenshot, no model. None (the planner decides) when
     /// it isn't found, or when it is risky (Delete, Send), which keeps its card.
@@ -1017,20 +1059,10 @@ impl Owner {
                 return None;
             }
             let (x, y, what) = super::native::named(&name)?;
-            let bounds = self
-                .last
-                .as_ref()
-                .map(|o| o.bounds)
-                .or(*super::work::SEEN_BOUNDS.lock().unwrap())
-                .or_else(super::native::screen_bounds)?;
-            let nx = (x - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
-            let ny = (y - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
-            if !((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny)) {
-                return None;
-            }
+            let point = self.on_screen(x, y)?;
             tracing::info!("Clicking {what} by name");
             Some(Update::Ready(Action::Click {
-                target: Target::Point(NormPoint { x: nx, y: ny }),
+                target: Target::Point(point),
                 button: crate::desktop::MouseButton::Left,
                 count: 1,
             }))
@@ -1045,7 +1077,8 @@ impl Owner {
     /// The inverse of the last action, or what to tell the person instead.
     async fn undo_step(&mut self) -> Result<Update, String> {
         use super::super::undo;
-        if self.status.state != Ready {
+        // Idle is Listening with a microphone, Ready without one.
+        if !matches!(self.status.state, Ready | Listening) {
             return Err("Undo works once the current task is done. Say stop first.".into());
         }
         let Some((inverse, window)) = undo::take(undo::FRESH) else {
@@ -1921,6 +1954,12 @@ impl Owner {
                             || (crate::hands_free()
                                 && (instant::deictic(&text).is_some()
                                     || fast_path_phrase(&text)
+                                    || instant::named_click(&text).is_some()
+                                    || browse(&text).is_some()
+                                    || in_window(&text).is_some_and(|(words, _)| {
+                                        type_into_parts(&text).is_some()
+                                            || instant::parse(words).is_some()
+                                    })
                                     || super::super::macros::teach(&text).is_some()
                                     || super::super::macros::find(&text).is_some()
                                     || super::super::undo::is_undo(&text)))))
@@ -2414,17 +2453,47 @@ fn type_into(text: &str) -> Option<(Update, Update)> {
     Some((focus, Update::Ready(Action::Text(words.into()))))
 }
 
-fn type_into_parts(text: &str) -> Option<(&str, &str)> {
-    let text = text.trim().trim_end_matches(['.', '!']);
-    let (verb, rest) = text.split_once(' ')?;
-    if !verb.eq_ignore_ascii_case("type") {
-        return None;
+/// "In Firefox, go to example.com": that browser forward, then its address bar.
+fn browse(text: &str) -> Option<(Update, [Update; 3])> {
+    #[cfg(target_os = "linux")]
+    {
+        let (browser, address) = super::native::browse(text)?;
+        let key = |chord: &[&str]| {
+            Update::Ready(Action::Key {
+                chord: chord.iter().map(|k| k.to_string()).collect(),
+            })
+        };
+        Some((
+            fast_path(&format!("focus {browser}"))?,
+            [
+                key(&["Ctrl", "l"]),
+                Update::Ready(Action::Text(address)),
+                key(&["Enter"]),
+            ],
+        ))
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        None
+    }
+}
+
+fn type_into_parts(text: &str) -> Option<(&str, &str)> {
+    let (command, window) = in_window(text)?;
+    let (verb, words) = command.split_once(' ')?;
+    verb.eq_ignore_ascii_case("type")
+        .then_some((words.trim(), window))
+}
+
+/// "COMMAND in the WINDOW", with a window name of up to three words.
+fn in_window(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim().trim_end_matches(['.', '!']);
     let (at, len) = [" in the ", " into the ", " in ", " into "]
         .iter()
-        .filter_map(|m| rest.rfind(m).map(|i| (i, m.len())))
+        .filter_map(|m| text.rfind(m).map(|i| (i, m.len())))
         .max_by_key(|&(i, len)| (i + len, len))?;
-    let (words, window) = (rest[..at].trim(), rest[at + len..].trim());
+    let (words, window) = (text[..at].trim(), text[at + len..].trim());
     let window = window.strip_suffix(" window").unwrap_or(window);
     (!words.is_empty() && !window.is_empty() && window.split_whitespace().count() <= 3)
         .then_some((words, window))

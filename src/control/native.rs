@@ -144,6 +144,24 @@ fn windows() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The middle of the open window with this title, in desktop pixels.
+#[cfg(target_os = "linux")]
+pub(super) fn window_centre(title: &str) -> Option<(f64, f64)> {
+    let out = std::process::Command::new("wmctrl")
+        .arg("-lG")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+        // id desktop x y width height host title...
+        let parts: Vec<_> = l.split_whitespace().collect();
+        let n = |i: usize| parts.get(i)?.parse::<f64>().ok();
+        (parts.len() > 7 && parts[7..].join(" ") == title)
+            .then(|| Some((n(2)? + n(4)? / 2.0, n(3)? + n(5)? / 2.0)))?
+    })
+}
+
 /// The virtual screen as one rectangle (X11 root), for a gaze point before any capture.
 #[cfg(target_os = "linux")]
 pub(super) fn screen_bounds() -> Option<crate::desktop::Rect> {
@@ -195,6 +213,35 @@ pub(super) fn fast_phrase(text: &str) -> Option<(&'static str, String)> {
         .trim_end_matches(" app")
         .trim();
     (!name.is_empty() && name.split_whitespace().count() <= 4).then(|| (verb, name.to_string()))
+}
+
+/// "In Firefox, go to example.com" (or the other way round): the browser and the address.
+#[cfg(target_os = "linux")]
+pub(super) fn browse(text: &str) -> Option<(String, String)> {
+    let lower = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let (browser, address) = if let Some(rest) = lower.strip_prefix("in ") {
+        let (browser, address) = rest.split_once(" go to ")?;
+        (browser.trim_end_matches(','), address)
+    } else {
+        let (address, browser) = lower.strip_prefix("go to ")?.split_once(" in ")?;
+        (browser, address)
+    };
+    let browser = browser.trim().trim_start_matches("the ");
+    let known = [
+        "firefox",
+        "chrome",
+        "google chrome",
+        "chromium",
+        "brave",
+        "browser",
+        "web browser",
+    ];
+    (known.contains(&browser)
+        && matches!(
+            fast_resolve("go to", address, &[], |_| false),
+            Some(("open_url", _))
+        ))
+    .then(|| (browser.to_string(), address.to_string()))
 }
 
 /// What a fast-path phrase does, given the open windows as (title, class) and
@@ -269,6 +316,15 @@ pub(super) fn fast_path(text: &str) -> Option<(&'static str, String)> {
 #[cfg(all(test, target_os = "linux"))]
 mod fast_tests {
     use super::*;
+
+    #[test]
+    fn an_address_in_a_named_browser_is_recognised() {
+        let hit = Some(("firefox".to_string(), "example.com".to_string()));
+        assert_eq!(browse("In Firefox, go to example.com."), hit);
+        assert_eq!(browse("go to example.com in the firefox"), hit);
+        assert_eq!(browse("in the terminal, go to example.com"), None);
+        assert_eq!(browse("in firefox, go to the settings"), None);
+    }
 
     #[test]
     fn plain_names_resolve_and_launch_verbs_ignore_title_words() {

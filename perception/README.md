@@ -1,4 +1,56 @@
-# ddperc: DeskDive perception sidecar (spike)
+# ddperc: hands-free control for DeskDive
+
+Your eyes give the context, your voice gives the command, and the webcam opens the
+microphone only when you're about to speak. Everything runs on this machine: the planner,
+the speech recogniser and the risk checker are all local, on `127.0.0.1`.
+
+## Everyday use
+
+```sh
+handsfree            # start everything from one terminal; Ctrl-C ends it
+handsfree status     # what is running, and whether the planner is fully on the graphics card
+handsfree stop       # stop it from another terminal
+```
+
+| You | It |
+|---|---|
+| say "switch to the terminal", "next tab", "type hello in the terminal" | does it, without a model |
+| say "click this" while looking at it | clicks the nearest button or link to your gaze |
+| say "show me", then look at a ring | clicks what the ring is on |
+| say "scroll down in the editor", "what does this error mean?" | asks the local planner; the answer shows next to the dot |
+| look at the dot | opens the menu. Look at a circle to pick it |
+| say "go to sleep" | ignores you, except "computer, ..." and "wake up" |
+| say "undo" | takes back the last thing, where that is possible |
+| say "teach NAME: step, then step" | learns a list of steps. Say NAME to run it |
+| say "ask codex to ..." | gives a coding agent a job, once one is set up (below) |
+
+A ring turning round the dot means it's working, two bars mean paused, a red line means muted,
+a moon means asleep. It asks before risky steps only.
+
+First time on a machine:
+
+1. Build: `cargo build --release --locked --features perception,wayland`, and make the Python
+   environment below.
+2. `cp live/live.env.example ~/.config/ddperc/live.env` and fill in the screen, tracker and models.
+3. `live/handsfree models` creates the model containers. `ln -s "$PWD/live/handsfree" ~/.local/bin/`.
+4. Write `~/.config/deskdive/deskdive.toml` (see `deskdive.example.toml`). `handsfree` copies it to
+   `live.toml` at each start, and routes `decide` to the risk checker when that answers.
+
+Calibration, recordings and labels stay in `~/.config/ddperc` and `~/.cache/ddperc`, never here.
+Logs of a session are deleted when it ends.
+
+### Coding agents
+
+DeskDive runs as a daemon under `handsfree`, so `deskdive mcp` can join it. An agent that does so can
+see the screen, your gaze and your expression, and **sends what it sees to its own model**. For
+Claude Code or Codex that is a cloud model, so none is set up by default. To allow it:
+`deskdive connect claude-code`, with `DESKDIVE_PERCEPTION=1` in that server's environment.
+For "ask codex to ...", add an `[uplinks.codex]` section (see `deskdive.example.toml`).
+
+### Testing without a person
+
+`tests/e2e/voice.py` speaks to the whole system: a synthetic voice through a private audio sink, the
+real recogniser, mic gate, overlay, planner and input, on a private display. Only the camera is faked.
 
 Webcam face signals, gaze dwell and a speak-intent mic gate, published as NDJSON
 events on a local Unix socket for the DeskDive daemon to consume. Display-server
@@ -6,7 +58,7 @@ agnostic: the default gaze source is head pose from the webcam, so it behaves th
 same on X11 and on any Wayland compositor. Plan:
 https://claude.ai/artifact/VGcuUxBjrv6FLBquR9Y7Cb
 
-## Run
+## ddperc on its own
 
 Prerequisite: PortAudio for the mic (`sudo apt install libportaudio2`, or your distro's equivalent).
 
@@ -329,4 +381,4 @@ ddperc sends a `heartbeat` every 250 ms. DeskDive treats 1 s of silence as a dea
 closes the mic, so a frozen ddperc can't leave it open. Ship both sides together.
 
 Menu selections: `mute` toggles DeskDive's mute, `pause_resume` pauses or resumes,
-`stop` is the HUD Stop (ends the session), items with `command` are sent as commands.
+`stop` cancels the task in hand, items with `command` are sent as commands.

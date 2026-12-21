@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# handsfree: the whole hands-free setup, from one terminal.
+#   handsfree            start everything (a second start replaces the first); Ctrl-C ends it
+#   handsfree stop       stop it from another terminal
+#   handsfree status     what is running and how healthy it is
+#   handsfree menu       the dot and its menu only, without DeskDive: it shows what it would do
+#   handsfree models     create the local model containers (once per machine)
+# This machine's numbers live in ~/.config/ddperc/live.env (see live.env.example).
+set -u
+HERE=$(dirname "$(readlink -f "$0")"); P=$(dirname "$HERE"); DD=$(dirname "$P")
+RUN=${XDG_RUNTIME_DIR:-/tmp}; PIDF=$RUN/ddperc-live.pgid; SOCK=$RUN/deskdive-perception.sock
+DDPERC=$P/.venv/bin/ddperc SCREEN=5120x1440 TRACKER_AREA="" CALIBRATION=$HOME/.config/ddperc/calibration-tobii4c.bin CORRECTION=$HOME/.config/ddperc/gaze-corr.json
+TOBIIFREE_DIR="" TSX="" WORKDIR=$HOME VLX_MODEL="" MODELS=/models BRAIN_TPS=2500 CONFIG=$HOME/.config/deskdive/deskdive.toml
+LIVE_ENV=${LIVE_ENV:-$HOME/.config/ddperc/live.env}
+[ -f "$LIVE_ENV" ] && . "$LIVE_ENV"
+export TOBIIFREE_DIR
+say() { printf '%s\n' "$*"; }
+up() { curl -s -m 2 -o /dev/null "http://127.0.0.1:$1/health"; }
+wait_up() { for _ in $(seq "$2"); do up "$1" && return; sleep 1; done; return 1; }
+
+stop_all() {  # everything a start launches shares its process group
+  local pg; pg=$(cat "$PIDF" 2>/dev/null) || return 0
+  [ -n "$pg" ] && kill -- "-$pg" 2>/dev/null && sleep 1
+  rm -f "$PIDF"
+}
+
+brain_tps() {  # prompt tokens per second; low means part of the planner sits on the CPU
+  python3 -I - <<'PY' 2>/dev/null || echo 0
+import json, random, urllib.request
+text = " ".join(str(random.random()) for _ in range(180))
+body = json.dumps({"messages": [{"role": "user", "content": text}], "max_tokens": 1}).encode()
+for _ in range(2):  # the first one after a start is always slow
+    request = urllib.request.Request("http://127.0.0.1:18090/v1/chat/completions", body, {"Content-Type": "application/json"})
+    speed = json.load(urllib.request.urlopen(request, timeout=60))["timings"]["prompt_per_second"]
+    text = text[::-1]; body = json.dumps({"messages": [{"role": "user", "content": text}], "max_tokens": 1}).encode()
+print(round(speed))
+PY
+}
+
+speech() {  # loads the speech model, so the first words aren't slow and a full card shows up now, not mid-sentence
+  local clip; clip=$(mktemp --suffix=.wav)
+  python3 -I -c "import sys, wave; w = wave.open(sys.argv[1], 'wb'); w.setparams((1, 2, 16000, 0, 'NONE', '')); w.writeframes(bytes(32000))" "$clip"
+  curl -sf -m 60 -o /dev/null -F "file=@$clip" -F model=Systran/faster-distil-whisper-large-v3 http://127.0.0.1:18091/v1/audio/transcriptions
+  local ok=$?; rm -f "$clip"; return $ok
+}
+
+decider() {  # the small risk checker; warm, it answers in a fraction of a second
+  [ -n "$VLX_MODEL" ] || return 1
+  if ! systemctl --user -q is-active dd-vlx; then
+    systemd-run --user -q --unit=dd-vlx --collect -p "WorkingDirectory=$DD/engine/vlx" -p IPAddressDeny=any -p IPAddressAllow=localhost \
+      -E CUDA_DEVICE_ORDER=PCI_BUS_ID -E CUDA_VISIBLE_DEVICES=1 -E HF_HUB_OFFLINE=1 \
+      "$DD/engine/vlx/.venv/bin/python" -m deskdive_vlx --model-dir "$VLX_MODEL" --device cuda:0 --port 18093 || return 1
+  fi
+  python3 -I "$HERE/warm_decider.py"
+}
+
+models_up() {
+  local c tps
+  for c in dd-brain dd-whisper dd-watch; do
+    docker start "$c" >/dev/null 2>&1 || { say "The local model $c isn't set up. Run: handsfree models"; return 1; }
+  done
+  wait_up 18090 180 && wait_up 18091 60 || { say "The planner or the speech model did not come up. See: docker logs dd-brain"; return 1; }
+  speech || { say "The speech model could not load. Most likely its graphics card is full: nvidia-smi"; return 1; }
+  tps=$(brain_tps)
+  if [ "$tps" -lt "$BRAIN_TPS" ]; then
+    say "The planner is slow ($tps tokens/s), so part of it is probably on the CPU. Restarting it once"
+    docker restart dd-brain >/dev/null; wait_up 18090 180; tps=$(brain_tps)
+    [ "$tps" -ge "$BRAIN_TPS" ] || say "Still slow ($tps tokens/s): something else is using that graphics card. Carrying on"
+  fi
+}
+
+live_config() {  # your config, with the decider switched in when it answers
+  local out; out=$(dirname "$CONFIG")/live.toml
+  { echo "# Written by handsfree at each start from $(basename "$CONFIG"). Edit that one."; cat "$CONFIG"; } > "$out"
+  if [ "$1" = 1 ] && ! grep -q '^\[providers.vlx\]' "$out"; then
+    sed -i 's/^decide = .*/decide = "vlx"/' "$out"
+    printf '\n[providers.vlx]\nkind = "systemone"\nendpoint = "http://127.0.0.1:18093/v1/systemone"\n' >> "$out"
+  fi
+  echo "$out"
+}
+
+create_models() {
+  local q=$MODELS/Qwen4-35B-A3B-GGUF have
+  have() { docker inspect -f '{{.Id}}' "$1" >/dev/null 2>&1; }
+  have dd-brain || docker run -d --name dd-brain --restart unless-stopped --gpus '"device=0"' -v "$MODELS:$MODELS:ro" -p 127.0.0.1:18090:8080 \
+    ghcr.io/ggml-org/llama.cpp:server-cuda13 -m "$q/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" --mmproj "$q/mmproj-F16.gguf" \
+    -fa on -c 16384 -np 1 --fit-target 1200 --image-min-tokens 1024 -b 2048 -ub 2048 --jinja --host 0.0.0.0 --port 8080 --alias qwen4
+  have dd-whisper || docker run -d --name dd-whisper --restart unless-stopped --gpus '"device=1"' -e WHISPER__MODEL=Systran/faster-distil-whisper-large-v3 \
+    -e WHISPER__INFERENCE_DEVICE=cuda -e WHISPER__COMPUTE_TYPE=float16 -e WHISPER__VAD_FILTER=true -e WHISPER__TTL=-1 -v dd-whisper-hf:/root/.cache/huggingface \
+    -p 127.0.0.1:18091:8000 fedirz/faster-whisper-server:latest-cuda
+  # The log watcher runs on the CPU: on the small card it pushed the speech model out.
+  have dd-watch || docker run -d --name dd-watch --restart unless-stopped --cpus 6 -v "$MODELS:$MODELS:ro" -p 127.0.0.1:18092:8080 \
+    ghcr.io/ggml-org/llama.cpp:server-cuda13 -m "$WATCH_MODEL" -ngl 0 -t 6 -c 16384 -np 1 --jinja --host 0.0.0.0 --port 8080 --alias watch
+}
+
+status() {
+  local p name
+  for p in 18090:planner 18091:speech 18092:watcher; do
+    name=${p#*:}; up "${p%:*}" && say "ok    $name" || say "down  $name"
+  done
+  speech && say "ok    speech answers" || say "down  speech does not answer (graphics card full?)"
+  curl -s -m 2 -o /dev/null http://127.0.0.1:18093/healthz && say "ok    risk checker" || say "down  risk checker"
+  say "      planner speed: $(brain_tps) tokens/s (healthy is over $BRAIN_TPS)"
+  [ -S "$SOCK" ] && [ -f "$PIDF" ] && say "ok    menu, camera and eye tracker" || say "down  menu, camera and eye tracker"
+  "$DD/target/release/deskdive" daemon status >/dev/null 2>&1 && say "ok    DeskDive" || say "down  DeskDive"
+}
+
+case ${1:-start} in
+  stop) stop_all; say "Stopped: menu, camera, eye tracker, DeskDive. The models stay loaded; free the cards with: docker stop dd-brain dd-whisper dd-watch"; exit ;;
+  status) status; exit ;;
+  models) create_models; exit ;;
+  start|menu) ;;
+  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+[ "$(ps -o pgid= $$ | tr -d ' ')" = "$$" ] || exec setsid -w "$0" "$@"
+stop_all; echo $$ > "$PIDF"
+L=$(mktemp -d -t ddperc-live-XXXX)  # what was said and seen is gone when it stops
+trap 'trap - EXIT HUP INT TERM; rm -rf "$L"; rm -f "$PIDF"; kill -- -$$ 2>/dev/null' EXIT HUP INT TERM
+if [ "${1:-start}" = start ]; then
+  say "Starting the local models"; models_up || exit 1
+  if decider; then CFG=$(live_config 1); else say "The small risk checker isn't running, so the planner judges risk itself"; CFG=$(live_config 0); fi
+fi
+say "Starting the camera, eye tracker and menu"
+"$P/scripts/free-camera.sh" || exit 1
+gaze=()
+if [ -n "$TOBIIFREE_DIR" ]; then
+  "$TSX" "$P/bridges/tobiifree/ddperc-tobiifree.mts" --area "$TRACKER_AREA" --calibration "$CALIBRATION" --stats >"$L/bridge" 2>&1 &
+  gaze=(--gaze tobiifree --gaze-correction "$CORRECTION")
+fi
+$DDPERC --echo --hands --screen "$SCREEN" "${gaze[@]}" --utt-dir "$L/utt" 2>"$L/err" >"$L/ev" &
+D=$!
+PYTHONPATH=$P /usr/bin/python3 -m ddperc.overlay 2>"$L/overlay" &
+for _ in $(seq 20); do [ -S "$SOCK" ] && break; kill -0 $D 2>/dev/null || break; sleep 0.5; done
+kill -0 $D 2>/dev/null || { say "The menu stopped:"; tail -5 "$L/err"; exit 1; }
+
+if [ "${1:-start}" = menu ]; then
+  say "Ready, without DeskDive: this only shows what it would do. Ctrl-C ends it"
+  wait $D; exit
+fi
+for d in right:NEXT left:PREV; do  # your own GNOME shortcuts for changing workspace
+  k=$(gsettings get org.gnome.desktop.wm.keybindings "switch-to-workspace-${d%:*}" 2>/dev/null | grep -o "'[^']*'" | tr -d "'" | grep -vi home | head -1 | sed 's/<\([A-Za-z]*\)>/\1+/g' | tr A-Z a-z)
+  [ -n "$k" ] && export "DESKDIVE_PERCEPTION_WORKSPACE_${d#*:}=$(sed 's/control/ctrl/;s/primary/ctrl/;s/page_up/pageup/;s/page_down/pagedown/' <<<"$k")"
+done
+dive() { "$DD/target/release/deskdive" --config "$CFG" "$@"; }
+(cd "$WORKDIR" && DESKDIVE_PERCEPTION=$SOCK NO_COLOR=1 RUST_LOG=${RUST_LOG:-info} exec "$DD/target/release/deskdive" --config "$CFG" daemon run) </dev/null >"$L/deskdive.log" 2>&1 &
+DP=$!
+for _ in $(seq 20); do dive daemon status >/dev/null 2>&1 && break; kill -0 $DP 2>/dev/null || break; sleep 0.5; done
+kill -0 $DP 2>/dev/null || { say "DeskDive stopped:"; tail -5 "$L/deskdive.log"; exit 1; }
+python3 -I "$P/scripts/sentinel.py" "$L/deskdive.log" "$L/err" "$L/bridge" --socket "$SOCK" --local http://127.0.0.1:18092/v1 --model watch \
+  --report ~/.cache/ddperc/sentinel-$(date +%m%d-%H%M).md >"$L/sentinel" 2>&1 &
+sleep 2
+if [ -n "$TOBIIFREE_DIR" ] && ! grep -q '"valid": *true' "$L/ev"; then say "No eye data yet. Are you in front of the tracker?"; fi
+say "Ready. Look at the dot for the menu, or just say what you want."
+say "\"cancel\" stops a task. \"go to sleep\" makes it ignore you until \"wake up\". Escape twice stops everything; Carry on in the menu brings it back."
+say "Ctrl-C here ends it all."
+say "You can type commands here too."
+tail -n 0 -f "$L/deskdive.log" | grep --line-buffered -vE '^ ?(INFO|DEBUG)|INFO|^$' &
+while :; do
+  if IFS= read -r -t 2 line; then
+    [ -n "$line" ] && dive run --prompt "$line" </dev/null 2>&1 | grep -vxE 'Ready|Listening|Running'
+  elif [ $? -le 128 ]; then wait $DP; fi  # no keyboard here: just stay until DeskDive ends
+  kill -0 $DP 2>/dev/null || { say "DeskDive has ended. Start it again with: handsfree"; exit; }
+done

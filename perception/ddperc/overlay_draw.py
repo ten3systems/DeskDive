@@ -392,7 +392,7 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.move_to(cx - r * 0.6, cy + r * 0.6)
             ctx.line_to(cx + r * 0.6, cy - r * 0.6)
             ctx.stroke()
-        if st.state == "paused" and not st.asleep:
+        if st.state in ("paused", "terminated") and not st.asleep:
             ctx.set_source_rgba(1, 1, 1, 0.95)
             for side in (-1, 1):
                 ctx.rectangle(cx + side * r * 0.28 - r * 0.11, cy - r * 0.42, r * 0.22, r * 0.84)

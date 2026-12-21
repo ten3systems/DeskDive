@@ -491,7 +491,8 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 // the mouse), and a gaze dwell must not undo it. Resume stays
                 // on the tray, keyboard or a spoken request.
                 MenuAction::PauseResume => match control.status().await {
-                    Ok(s) if s.state == SessionState::Paused => {
+                    // Stopped too: with the daemon, DeskDive is still there to carry on.
+                    Ok(s) if matches!(s.state, SessionState::Paused | SessionState::Terminated) => {
                         tracing::info!(
                             "Perception: already paused; resume from the tray, keyboard or by voice."
                         );
