@@ -1678,8 +1678,10 @@ fn invalid_config_is_rejected_before_initialization_on_every_command() {
 #[test]
 fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
     use std::{io::Write, process::Stdio};
+    let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(BIN)
         .arg("mcp")
+        .env("HOME", home.path())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DESKDIVE_SESSION")
@@ -1786,9 +1788,11 @@ async fn configured_monitor_is_used_and_piped_failures_survive_eof_and_quit() {
 async fn quit_exits_while_the_input_pipe_is_still_open() {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
+    let home = tempfile::tempdir().unwrap();
     let mut child = tokio::process::Command::new(BIN)
         .args(["run", "--headless", "--text-only"])
         .kill_on_drop(true)
+        .env("HOME", home.path())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DESKDIVE_SESSION")
