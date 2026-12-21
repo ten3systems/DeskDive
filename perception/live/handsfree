@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # handsfree: the whole hands-free setup, from one terminal.
 #   handsfree            start everything (a second start replaces the first); Ctrl-C ends it
-#   handsfree stop       stop it from another terminal
+#   handsfree stop       stop it from another terminal, and free the mouse if GNOME has frozen it
 #   handsfree status     what is running and how healthy it is
 #   handsfree menu       the dot and its menu only, without DeskDive: it shows what it would do
 #   handsfree models     create the local model containers (once per machine)
 # This machine's numbers live in ~/.config/ddperc/live.env (see live.env.example).
 set -u
 HERE=$(dirname "$(readlink -f "$0")"); P=$(dirname "$HERE"); DD=$(dirname "$P")
-RUN=${XDG_RUNTIME_DIR:-/tmp}; PIDF=$RUN/ddperc-live.pgid; SOCK=$RUN/deskdive-perception.sock
+RUN=${XDG_RUNTIME_DIR:-/tmp}; PIDF=$RUN/ddperc-live.pgid; SOCK=$RUN/deskdive-perception.sock SCREENF=$RUN/ddperc-live.screen
 DDPERC=$P/.venv/bin/ddperc SCREEN=5120x1440 TRACKER_AREA="" CALIBRATION=$HOME/.config/ddperc/calibration-tobii4c.bin CORRECTION=$HOME/.config/ddperc/gaze-corr.json
 TOBIIFREE_DIR="" TSX="" WORKDIR=$HOME VLX_MODEL="" MODELS=/models BRAIN_TPS=2500 CONFIG=$HOME/.config/deskdive/deskdive.toml
 LIVE_ENV=${LIVE_ENV:-$HOME/.config/ddperc/live.env}
@@ -22,6 +22,11 @@ stop_all() {  # everything a start launches shares its process group
   local pg; pg=$(cat "$PIDF" 2>/dev/null) || return 0
   [ -n "$pg" ] && kill -- "-$pg" 2>/dev/null && sleep 1
   rm -f "$PIDF"
+}
+
+free_mouse() {  # GNOME can freeze the mouse by itself; from a text console, use the screen of the last start
+  [ -n "${DISPLAY:-}" ] || { [ -f "$SCREENF" ] && . "$SCREENF"; }
+  /usr/bin/python3 -I "$P/scripts/free-input.py"
 }
 
 brain_tps() {  # prompt tokens per second; low means part of the planner sits on the CPU
@@ -106,7 +111,7 @@ status() {
 }
 
 case ${1:-start} in
-  stop) stop_all; say "Stopped: menu, camera, eye tracker, DeskDive. The models stay loaded; free the cards with: docker stop dd-brain dd-whisper dd-watch"; exit ;;
+  stop) stop_all; free_mouse; say "Stopped: menu, camera, eye tracker, DeskDive. The models stay loaded; free the cards with: docker stop dd-brain dd-whisper dd-watch"; exit ;;
   status) status; exit ;;
   models) create_models; exit ;;
   start|menu) ;;
@@ -115,6 +120,7 @@ esac
 
 [ "$(ps -o pgid= $$ | tr -d ' ')" = "$$" ] || exec setsid -w "$0" "$@"
 stop_all; echo $$ > "$PIDF"
+printf 'export DISPLAY=%q XAUTHORITY=%q\n' "${DISPLAY:-}" "${XAUTHORITY:-}" > "$SCREENF"
 L=$(mktemp -d -t ddperc-live-XXXX)  # what was said and seen is gone when it stops
 trap 'trap - EXIT HUP INT TERM; rm -rf "$L"; rm -f "$PIDF"; kill -- -$$ 2>/dev/null' EXIT HUP INT TERM
 if [ "${1:-start}" = start ]; then

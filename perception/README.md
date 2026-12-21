@@ -9,7 +9,7 @@ the speech recogniser and the risk checker are all local, on `127.0.0.1`.
 ```sh
 handsfree            # start everything from one terminal; Ctrl-C ends it
 handsfree status     # what is running, and whether the planner is fully on the graphics card
-handsfree stop       # stop it from another terminal
+handsfree stop       # stop it from another terminal, and free the mouse if GNOME has frozen it
 ```
 
 | You | It |
@@ -37,6 +37,10 @@ First time on a machine:
 3. `live/handsfree models` creates the model containers. `ln -s "$PWD/live/handsfree" ~/.local/bin/`.
 4. Write `~/.config/deskdive/deskdive.toml` (see `deskdive.example.toml`). `handsfree` copies it to
    `live.toml` at each start, and routes `decide` to the risk checker when that answers.
+
+If the mouse stops working: press Escape, open a terminal with Ctrl+Alt+T and run `handsfree stop`.
+GNOME (46, X11) can freeze it by itself, with or without hands-free: a window's right-click menu opens while
+an app still holds the mouse, and the next click on another window hangs. No window is closed by the cure.
 
 Calibration, recordings and labels stay in `~/.config/ddperc` and `~/.cache/ddperc`, never here.
 Logs of a session are deleted when it ends.
