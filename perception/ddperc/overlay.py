@@ -186,14 +186,35 @@ def main(argv: list[str] | None = None) -> None:
         area.queue_draw()
         return False
 
+    said_timer = [0]
+
+    def clear_said() -> bool:
+        said_timer[0], st.said = 0, None
+        area.queue_draw()
+        return False
+
+    def spin() -> bool:
+        """Turn the ring around the dot while DeskDive works."""
+        if st.state != "running" or not st.sprite:
+            spinning[0] = False
+            area.queue_draw()
+            return False
+        st.spin = time.monotonic() % 1.2
+        x, y, w, h = st.sprite
+        area.queue_draw_area(x, y, w, h)
+        return True
+
+    spinning = [False]
+
     def tick() -> bool:
-        """Glide the gaze spot, redrawing only where it was and is."""
-        g = st.glow
+        """Glide the gaze spot and ease the menu in, redrawing only what moved."""
+        g, t = st.glow, time.monotonic()
         if g is None:
             ticking[0] = 0.0
             return False
-        old, t = g.area(), time.monotonic()
-        g.step(t - ticking[0])
+        old, dt = g.area(), t - ticking[0]
+        g.step(dt)
+        st.age += dt
         ticking[0] = t
         if st.petals:  # the whole menu, so the glow never redraws half a line
             area.queue_draw()
@@ -205,6 +226,13 @@ def main(argv: list[str] | None = None) -> None:
 
     def handle(ev: dict) -> bool:
         redraw, note = st.apply(ev), st.note
+        if ev.get("type") == "say" and st.said:
+            if said_timer[0]:
+                GLib.source_remove(said_timer[0])
+            said_timer[0] = GLib.timeout_add(min(12000, 2500 + 60 * len(st.said)), clear_said)  # time to read it
+        if st.state == "running" and not spinning[0]:
+            spinning[0] = True
+            GLib.timeout_add(33, spin)
         if st.glow and not ticking[0]:
             ticking[0] = time.monotonic()
             GLib.timeout_add(16, tick)

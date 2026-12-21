@@ -16,7 +16,7 @@ mod events;
 mod gated_audio;
 pub mod listen;
 
-pub use actions::{spawn_lock_pause, spawn_menu_actions, spawn_mode_reports};
+pub use actions::{spawn_captions, spawn_lock_pause, spawn_menu_actions, spawn_mode_reports};
 pub use client::{
     ExpressionContext, GazeContext, PerceptionClient, PerceptionHandle, gaze_while_speaking,
 };
@@ -119,7 +119,8 @@ pub(crate) fn send_mode() {
                 .iter()
                 .map(|n| crate::control::agents::spoken(n).to_owned())
                 .collect();
-            let msg = serde_json::json!({"type": "mode", "mode": mode, "agents": agents});
+            let msg = serde_json::json!({"type": "mode", "mode": mode, "agents": agents,
+                "wake_word": listen::allowed().then(|| listen::wake_words(&[]).remove(0))});
             if let Err(e) = h.tell(msg, "mode").await {
                 tracing::warn!("Perception was not told the mode: {e}");
             }

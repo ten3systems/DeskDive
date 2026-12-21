@@ -780,6 +780,9 @@ impl Owner {
             first
         } else if undo.is_some() {
             undo
+        } else if hands_free && let Some((window, words)) = type_into(&text) {
+            queued = Some([words].into());
+            Some(window)
         } else if origin == CommandOrigin::CommittedSpeech
             && let Some(literal) = dictation(&text)
         {
@@ -2403,6 +2406,30 @@ fn fast_path(text: &str) -> Option<Update> {
     }
 }
 
+/// "Type hello world in the terminal": bring that window forward, then type the
+/// words. Only when the last words name an open window; "dictate …" stays literal.
+fn type_into(text: &str) -> Option<(Update, Update)> {
+    let (words, window) = type_into_parts(text)?;
+    let focus = fast_path(&format!("focus {window}"))?;
+    Some((focus, Update::Ready(Action::Text(words.into()))))
+}
+
+fn type_into_parts(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim().trim_end_matches(['.', '!']);
+    let (verb, rest) = text.split_once(' ')?;
+    if !verb.eq_ignore_ascii_case("type") {
+        return None;
+    }
+    let (at, len) = [" in the ", " into the ", " in ", " into "]
+        .iter()
+        .filter_map(|m| rest.rfind(m).map(|i| (i, m.len())))
+        .max_by_key(|&(i, len)| (i + len, len))?;
+    let (words, window) = (rest[..at].trim(), rest[at + len..].trim());
+    let window = window.strip_suffix(" window").unwrap_or(window);
+    (!words.is_empty() && !window.is_empty() && window.split_whitespace().count() <= 3)
+        .then_some((words, window))
+}
+
 /// Whether a name for a taught list already means a built-in command.
 fn taken(name: &str) -> bool {
     instant::parse(name).is_some()
@@ -2676,5 +2703,29 @@ mod speech_onset {
         }
         assert_eq!(gate.floor, 360.0);
         assert!(gate.push(vec![1_100; 4_800]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod type_into_tests {
+    use super::type_into_parts;
+
+    #[test]
+    fn typing_into_a_named_window_splits_the_words_from_the_window() {
+        for (said, parts) in [
+            (
+                "Type hello world in the terminal.",
+                Some(("hello world", "terminal")),
+            ),
+            (
+                "type see you in June into the text editor",
+                Some(("see you in June", "text editor")),
+            ),
+            ("type hello", None),
+            ("dictate hello in the terminal", None),
+            ("type in the terminal", None),
+        ] {
+            assert_eq!(type_into_parts(said), parts, "{said}");
+        }
     }
 }

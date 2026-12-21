@@ -254,6 +254,7 @@ class RadialMenu:
         self._quick: list[MenuItem] = []
         self._first_quick = 0
         self.mode = "standard"  # DeskDive's execution mode, as it last reported
+        self.paused = self.muted = False  # likewise
         self.page = "main"
         self.petals: list[Petal] = []
         self._kept = (self.settings.open_ms, self.settings.pick_ms)  # times to go back to without a yes
@@ -279,7 +280,9 @@ class RadialMenu:
 
     def _items(self) -> list[MenuItem]:
         if self.page == "main":
-            return [*self.cfg.items, self.QUICK, self.SETTINGS]  # 7 at most: with 8 the circles land over 1000 px away
+            on = {"pause_resume": "Carry on"} if self.paused else {}
+            on |= {"mute": "Unmute"} if self.muted else {}
+            return [*(MenuItem(i.id, on.get(i.id, i.label), i.command) for i in self.cfg.items), self.QUICK, self.SETTINGS]  # 7 at most: with 8 the circles land over 1000 px away
         if self.page == "quick":
             shown = self._quick[self._first_quick:self._first_quick + self.MICS_SHOWN]
             return [*shown, *([self.MORE] if len(self._quick) > self.MICS_SHOWN else []), self.BACK]

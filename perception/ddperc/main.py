@@ -195,7 +195,14 @@ def main(argv: list[str] | None = None) -> None:
         elif kind == "mode" and menu:  # DeskDive says which execution mode it is in
             menu.mode = str(msg.get("mode", "standard"))
             menu.cfg.agents = [n for n in msg.get("agents") or [] if isinstance(n, str) and n]  # coding agents it can start
-            bus.emit("mode", sticky="mode", mode=menu.mode)
+            bus.emit("mode", sticky="mode", mode=menu.mode, wake_word=msg.get("wake_word"))
+        elif kind == "state":  # what DeskDive is doing, for the dot and the Pause and Mute labels
+            state, muted = str(msg.get("state", "")), bool(msg.get("muted"))
+            if menu:
+                menu.paused, menu.muted = state == "paused", muted
+            bus.emit("state", sticky="state", state=state, muted=muted)
+        elif kind == "say" and isinstance(msg.get("text"), str):
+            bus.emit("say", text=msg["text"][:400])
         elif kind == "targets" and isinstance(msg.get("targets"), list) and not recal and not sleeper.asleep:
             if menu and menu.is_open:
                 on_menu([menu.close("targets")])

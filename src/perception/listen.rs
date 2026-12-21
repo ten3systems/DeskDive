@@ -19,7 +19,9 @@ static LOCAL_ONLY: AtomicBool = AtomicBool::new(false);
 /// Record whether the current speech pipeline keeps audio on this machine.
 /// Called each time DeskDive opens its microphone.
 pub fn set_local_pipeline(local: bool) {
-    LOCAL_ONLY.store(local, Ordering::Release);
+    if LOCAL_ONLY.swap(local, Ordering::AcqRel) != local {
+        super::send_mode(); // the overlay says what sleep still hears
+    }
 }
 
 fn enabled() -> bool {
@@ -33,7 +35,11 @@ pub fn allowed() -> bool {
 
 /// Asleep and listening for the wake word right now.
 pub fn active() -> bool {
-    allowed() && super::shared().is_some_and(|h| h.sleep_state().borrow().asleep)
+    allowed()
+        && super::shared().is_some_and(|h| {
+            let s = *h.sleep_state().borrow();
+            s.asleep && !s.locked
+        })
 }
 
 pub fn wake_words(configured: &[String]) -> Vec<String> {

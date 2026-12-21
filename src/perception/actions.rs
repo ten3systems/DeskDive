@@ -23,7 +23,7 @@ use tokio::sync::broadcast::{
 use super::{PerceptionEvent, PerceptionHandle};
 use crate::control::{
     Action, CommandOrigin, ControlError, ControlHandle, Envelope, ExecutionMode, ResultMsg,
-    SessionState, Update,
+    SessionEvent, SessionState, Update,
 };
 use crate::desktop::{CaptureRequest, NormPoint, Observation};
 use crate::models::Target;
@@ -334,6 +334,64 @@ pub fn spawn_mode_reports(perception: &PerceptionHandle, mode: ExecutionMode) {
         while connected.changed().await.is_ok() {
             if *connected.borrow_and_update() {
                 super::send_mode();
+            }
+        }
+    });
+}
+
+/// Show what DeskDive says next to the dot, and whether it is working, paused or
+/// muted: the person looks at the screen, not at the terminal it runs in.
+pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
+    tokio::spawn(async move {
+        let Ok(mut events) = control.events().await else {
+            return;
+        };
+        let mut connected = perception.connected();
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(300));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let (mut said, mut fresh, mut shown) = (String::new(), false, None);
+        loop {
+            let msg = tokio::select! {
+                event = events.recv() => {
+                    match event {
+                        Ok(SessionEvent::Text(text)) => {
+                            said.push_str(&text);
+                            fresh = true;
+                        }
+                        Err(RecvError::Closed) => return,
+                        _ => {}
+                    }
+                    continue;
+                }
+                Ok(()) = connected.changed() => {
+                    shown = None; // a new sidecar knows nothing yet
+                    continue;
+                }
+                _ = tick.tick() => {
+                    let Ok(status) = control.status().await else {
+                        return;
+                    };
+                    let now = (status.state, status.muted);
+                    // An answer streams in pieces: show it once it pauses.
+                    if shown != Some(now) {
+                        shown = Some(now);
+                        serde_json::json!({"type": "state", "state": now.0, "muted": now.1})
+                    } else if fresh || said.trim().is_empty() {
+                        fresh = false;
+                        continue;
+                    } else {
+                        let words: Vec<_> = said.split_whitespace().collect();
+                        let text: String = words.join(" ").chars().take(400).collect();
+                        said.clear();
+                        serde_json::json!({"type": "say", "text": text})
+                    }
+                }
+            };
+            let kind = msg["type"].as_str().unwrap_or_default().to_owned();
+            if *connected.borrow()
+                && let Err(e) = perception.tell(msg, &kind).await
+            {
+                tracing::debug!("Perception did not show it: {e}");
             }
         }
     });

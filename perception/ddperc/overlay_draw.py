@@ -44,6 +44,13 @@ class OverlayState:
     target_on: Optional[tuple[int, float]] = None  # the one being looked at, and how far along
     glow: Optional["Glow"] = None  # soft gaze spot, only while the menu is open
     flash: Optional[str] = None  # label of the petal just selected
+    said: Optional[str] = None  # DeskDive's last words to you; the overlay clears it
+    state: str = ""  # DeskDive's session state
+    mode: Optional[str] = "standard"
+    muted: bool = False
+    wake_word: Optional[str] = None  # what sleep still listens for; None = the mic is off then
+    spin: float = 0.0  # seconds, for the ring that turns while DeskDive works
+    age: float = 1.0  # seconds since the menu opened, for easing it in
     drag: Optional[tuple[float, float]] = None  # pointer offset inside the dot while it is being dragged
 
     GRAB = 56  # px square around the dot that takes the mouse; everything else is click-through
@@ -87,11 +94,19 @@ class OverlayState:
             self.gate = ev.get("state", "closed")
         elif t == "calibration":
             self.calib = None if ev.get("phase") == "end" else ev
+        elif t == "say":
+            self.said = str(ev.get("text") or "") or None
+        elif t == "state":
+            if (self.state, self.muted) == (ev.get("state"), ev.get("muted")):
+                return False
+            self.state, self.muted = str(ev.get("state")), bool(ev.get("muted"))
+            if self.state == "running":
+                self.said = None  # an old answer says nothing about the new task
         elif t == "sleep":
             if self.asleep == ev.get("asleep"):
                 return False
             self.asleep, self.dwell = bool(ev.get("asleep")), 0.0
-            self.note = NOTES[t](ev) if self.hints else None
+            self.note = NOTES[t]({**ev, "wake_word": self.wake_word}) if self.hints else None
         elif t == "dwell_progress":
             self.dwell = float(ev.get("p", 0))
         elif t in ("dwell_cancel", "dwell_rearmed"):
@@ -101,7 +116,7 @@ class OverlayState:
         elif t == "menu_open":
             self.petals = [dict(p, p=0.0) for p in ev.get("petals", [])]
             self.title, self.hint = ev.get("title"), ev.get("hint")
-            self.note = None
+            self.note, self.said, self.age = None, None, 0.0
             if self.glow is None:
                 self.glow = Glow()
             self.flash = None
@@ -121,7 +136,14 @@ class OverlayState:
             self.target_on = None if ev.get("id") is None else (ev["id"], float(ev.get("p", 0)))
         elif t == "targets_close":
             self.targets, self.target_on = [], None
-        elif t in NOTES and self.hints and NOTES[t](ev):
+        elif t in NOTES:
+            if t == "mode":
+                self.wake_word, same = ev.get("wake_word"), self.mode == ev.get("mode")
+                self.mode = ev.get("mode")
+                if same:
+                    return False
+            if not self.hints or not NOTES[t](ev):
+                return False
             self.note = NOTES[t](ev)
         elif t == "gaze":
             if self.glow:
@@ -196,8 +218,8 @@ def _short(s: str, n: int = 40) -> str:
 # What a petal does, shown while you look at it.
 ITEM_HELP = {
     "stop": "Stop task: drop what DeskDive is doing. It keeps listening",
-    "pause_resume": "Pause: mic off, you have control. Type /resume to carry on",
-    "sleep": "Sleep: everything off until you look at the dot",
+    "pause_resume": "Pause: mic off, you have control. Pick it again to carry on",
+    "sleep": "Sleep: does nothing until you look at the dot",
     "mute": "Mute: mic off until you pick it again",
     "dictate": "Dictate: say \"type\" and then your words",
 }
@@ -207,7 +229,7 @@ ITEM_HELP = {
 NOTES = {
     "gesture": lambda e: f"{e.get('gesture', '').replace('_', ' ').capitalize()}: {INTENTS[e['intent']]}" if e.get("intent") in INTENTS else None,
     "focus_window": lambda e: f"{TRIGGER_NAMES.get(e.get('by'), 'Focus')}: focus {_short(e.get('title') or e.get('app') or 'window')}",
-    "sleep": lambda e: ("Asleep. Look here to wake me" if e.get("by") != "away" else None) if e.get("asleep") else "Awake",
+    "sleep": lambda e: (("Asleep. Look here to wake me" + (f', or say "{e["wake_word"]}, ..."' if e.get("wake_word") and not e.get("locked") else "")) if e.get("by") != "away" else None) if e.get("asleep") else "Awake",
     "mode": lambda e: {"step_confirm": "Every step asks first", "dry_run": "Dry run: shows steps, does nothing", "guide": "Guide: points things out, never clicks",
                        "standard": "Standard mode"}.get(e.get("mode")),
     "reading": lambda e: "Reading mode on. Look at the dot to stop it" if e.get("on") else "Reading mode off",
@@ -221,6 +243,116 @@ def _rounded(ctx, x, y, w, h, r):
     ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
     ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
     ctx.close_path()
+
+
+EASE_S = 0.16  # the menu fades and grows in; its places are fixed from the start, so eyes never chase it
+
+
+def icon(ctx, item: str, x: float, y: float, r: float) -> None:
+    """A line icon for a petal, in the current colour, `r` px around (x, y). A dot when there is none."""
+    kind = item.split(":")[0]
+    name = {"macro": "play", "agent": "prompt", "previous_tab": "left", "next_tab": "right", "back_page": "left", "back": "left",
+            "open_slower": "minus", "pick_slower": "minus", "open_faster": "plus", "pick_faster": "plus", "recalibrate": "show_me",
+            "focus": "show_me", "timing": "clock", "mic": "dictate", "display": "sun", "mode": "shield", "theme": "sun"}.get(kind, kind)
+
+    def line(*pts, close=False):
+        ctx.new_sub_path()
+        for px, py in pts:
+            ctx.line_to(x + px * r, y + py * r)
+        if close:
+            ctx.close_path()
+
+    def circle(cx, cy, cr, a0=0.0, a1=2 * math.pi):
+        ctx.new_sub_path()
+        ctx.arc(x + cx * r, y + cy * r, cr * r, a0, a1)
+
+    ctx.save()
+    ctx.set_line_width(max(3.0, r * 0.17))
+    ctx.set_line_cap(1)  # round
+    ctx.set_line_join(1)
+    fill = False
+    if name in ("dictate", "mute"):
+        ctx.new_sub_path()
+        ctx.arc(x, y - 0.5 * r, 0.35 * r, math.pi, 0)
+        ctx.arc(x, y - 0.05 * r, 0.35 * r, 0, math.pi)
+        ctx.close_path()
+        circle(0, -0.05, 0.7, 0.15, math.pi - 0.15)
+        line((0, 0.65), (0, 1))
+        if name == "mute":
+            line((-0.85, 0.85), (0.85, -0.85))
+    elif name == "pause_resume":
+        line((-0.35, -0.7), (-0.35, 0.7))
+        line((0.35, -0.7), (0.35, 0.7))
+    elif name == "stop":
+        line((-0.6, -0.6), (0.6, -0.6), (0.6, 0.6), (-0.6, 0.6), close=True)
+    elif name == "sleep":
+        ctx.new_sub_path()
+        ctx.arc(x, y, 0.85 * r, 0.2 * math.pi, 1.45 * math.pi)
+        ctx.arc_negative(x + 0.45 * r, y - 0.3 * r, 0.72 * r, 1.2 * math.pi, 0.42 * math.pi)
+        ctx.close_path()
+    elif name == "quick":
+        line((0.25, -1), (-0.55, 0.15), (0, 0.15), (-0.25, 1), (0.55, -0.15), (0, -0.15), close=True)
+    elif name == "settings":
+        for row, knob in ((-0.6, 0.35), (0, -0.35), (0.6, 0.2)):
+            line((-0.9, row), (0.9, row))
+            circle(knob, row, 0.14)
+    elif name == "show_me":
+        circle(0, 0, 0.85)
+        circle(0, 0, 0.3)
+    elif name in ("left", "right"):
+        d = -1 if name == "left" else 1
+        line((-0.8 * d, 0), (0.8 * d, 0))
+        line((0.2 * d, -0.6), (0.8 * d, 0), (0.2 * d, 0.6))
+    elif name in ("reload", "undo"):
+        a0, a1 = (-0.35 * math.pi, 1.3 * math.pi) if name == "reload" else (-math.pi, 0.6 * math.pi)
+        circle(0, 0, 0.75, a0, a1)
+        if name == "reload":
+            line((0.75, -0.95), (0.35, -0.67), (0.72, -0.3))
+        else:
+            line((-1.1, -0.35), (-0.75, 0.05), (-0.35, -0.3))
+    elif name == "play":
+        line((-0.45, -0.75), (0.75, 0), (-0.45, 0.75), close=True)
+    elif name == "prompt":
+        line((-0.8, -0.55), (-0.2, 0), (-0.8, 0.55))
+        line((0.1, 0.6), (0.85, 0.6))
+    elif name == "reading":
+        for row, end in ((-0.65, 0.85), (-0.2, 0.85), (0.25, 0.85), (0.7, 0.2)):
+            line((-0.85, row), (end, row))
+    elif name == "yes":
+        line((-0.75, 0.05), (-0.2, 0.6), (0.8, -0.6))
+    elif name == "no":
+        line((-0.6, -0.6), (0.6, 0.6))
+        line((0.6, -0.6), (-0.6, 0.6))
+    elif name in ("plus", "minus"):
+        line((-0.7, 0), (0.7, 0))
+        if name == "plus":
+            line((0, -0.7), (0, 0.7))
+    elif name == "more":
+        fill = True
+        for dx in (-0.65, 0, 0.65):
+            circle(dx, 0, 0.17)
+    elif name == "clock":
+        circle(0, 0, 0.85)
+        line((0, -0.5), (0, 0), (0.35, 0.2))
+    elif name == "sun":
+        circle(0, 0, 0.4)
+        for k in range(8):
+            a = k * math.pi / 4
+            line((0.7 * math.cos(a), 0.7 * math.sin(a)), (math.cos(a), math.sin(a)))
+    elif name == "shield":
+        line((0, -0.95), (0.8, -0.6), (0.7, 0.3), (0, 0.95), (-0.7, 0.3), (-0.8, -0.6), close=True)
+    elif name == "hints":
+        line((-0.85, -0.7), (0.85, -0.7), (0.85, 0.35), (0, 0.35), (-0.4, 0.8), (-0.4, 0.35), (-0.85, 0.35), close=True)
+    elif name == "cues":
+        circle(0, 0, 0.85)
+        circle(0, 0.05, 0.45, 0.15 * math.pi, 0.85 * math.pi)
+        line((-0.3, -0.3), (-0.3, -0.28))
+        line((0.3, -0.3), (0.3, -0.28))
+    else:
+        fill = True
+        circle(0, 0, 0.25)
+    ctx.fill() if fill else ctx.stroke()
+    ctx.restore()
 
 
 def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
@@ -254,6 +386,23 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.arc(cx, cy, r * 0.55, -math.pi / 2, math.pi / 2)
             ctx.curve_to(cx + r * 0.25, cy + r * 0.3, cx + r * 0.25, cy - r * 0.3, cx, cy - r * 0.55)
             ctx.fill()
+        if st.muted and not st.asleep:
+            ctx.set_source_rgba(1, 0.35, 0.3, 0.95)
+            ctx.set_line_width(4)
+            ctx.move_to(cx - r * 0.6, cy + r * 0.6)
+            ctx.line_to(cx + r * 0.6, cy - r * 0.6)
+            ctx.stroke()
+        if st.state == "paused" and not st.asleep:
+            ctx.set_source_rgba(1, 1, 1, 0.95)
+            for side in (-1, 1):
+                ctx.rectangle(cx + side * r * 0.28 - r * 0.11, cy - r * 0.42, r * 0.22, r * 0.84)
+            ctx.fill()
+        if st.state == "running" and st.dwell <= 0:  # working on it
+            ctx.set_source_rgba(1, 1, 1, 0.9)
+            ctx.set_line_width(4)
+            a0 = st.spin * 2 * math.pi / 1.2
+            ctx.arc(cx, cy, r + 9, a0, a0 + 1.6)
+            ctx.stroke()
         if st.dwell > 0 and not st.petals:
             ctx.set_source_rgba(1, 1, 1, 0.9)
             ctx.set_line_width(4)
@@ -283,10 +432,13 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.rectangle(x - 4, y + h + 8, (w + 8) * min(1.0, st.target_on[1]), 7)
             ctx.fill()
 
+    ease = 1 - (1 - min(1.0, st.age / EASE_S)) ** 3
+    if st.petals:
+        ctx.push_group()
     for p in st.petals:
         # the petal is the only part that picks; its label sits apart so reading it picks nothing
         x, y, w, h = p["rect"]
-        px, py, pr = x + w / 2, y + h / 2, min(w, h) / 2 * 0.62
+        px, py, pr = x + w / 2, y + h / 2, min(w, h) / 2 * 0.62 * (0.85 + 0.15 * ease)
         lx, ly, lw, lh = p.get("label_rect") or (x, y + h, w, 44)
         prog = min(1.0, float(p.get("p", 0)))
         ctx.set_source_rgba(*th["edge"], 0.45)
@@ -304,9 +456,8 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
             ctx.set_line_width(9)
             ctx.arc(px, py, pr - 6, -math.pi / 2, -math.pi / 2 + 2 * math.pi * prog)
             ctx.stroke()
-        ctx.set_source_rgba(*th["fg"], 0.9)
-        ctx.arc(px, py, 7, 0, 2 * math.pi)
-        ctx.fill()
+        ctx.set_source_rgba(*(th["pick"] if prog > 0 else th["fg"]), 0.95)
+        icon(ctx, p.get("id", ""), px, py, pr * 0.42)
         _rounded(ctx, lx, ly, lw, lh, 12)
         ctx.set_source_rgba(*th["bg"], 0.97)
         ctx.fill_preserve()
@@ -327,22 +478,28 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
     if st.title and st.petals:
         ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(26)
-        tx, ty, tw, th = title_rect(st, ctx.text_extents(st.title).width)
-        _rounded(ctx, tx, ty, tw, th, 16)
+        tx, ty, tw, tall = title_rect(st, ctx.text_extents(st.title).width)
+        _rounded(ctx, tx, ty, tw, tall, 16)
         ctx.set_source_rgba(*th["bg"], 0.97)
         ctx.fill_preserve()
         ctx.set_source_rgba(*th["edge"], 0.95)
         ctx.set_line_width(2.5)
         ctx.stroke()
         ctx.set_source_rgba(*th["fg"], 1)
-        ctx.move_to(tx + 28, ty + th / 2 + 9)
+        ctx.move_to(tx + 28, ty + tall / 2 + 9)
         ctx.show_text(st.title)
+
+    if st.petals:
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(ease)
 
     looking = next((ITEM_HELP[p["id"]] for p in st.petals if p.get("p", 0) > 0 and p.get("id") in ITEM_HELP), None)
     if st.petals and (looking or st.hint):
         _text_box(ctx, looking or st.hint, hint_place(st), st.screen, th)
     elif st.targets and st.sprite and st.hints:
         _text_box(ctx, "Look at a ring to click it. Look away or swipe left to cancel", note_place(st), st.screen, th)
+    elif st.said and st.sprite and not st.petals:  # what DeskDive answers outlasts the hints
+        _text_box(ctx, st.said, note_place(st), st.screen, th)
     elif st.sprite and not st.petals and (st.note or (st.hints and 0.15 < st.dwell < 1.0)):
         _text_box(ctx, st.note or ("Keep looking to wake me" if st.asleep else "Keep looking to open the menu"), note_place(st), st.screen, th)
 
@@ -373,11 +530,22 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
     ctx.restore()
 
 
+def _wrap(ctx, text: str, width: float, lines: int) -> list[str]:
+    out = [""]
+    for word in text.split():
+        longer = f"{out[-1]} {word}".strip()
+        if out[-1] and ctx.text_extents(longer).width > width:
+            out.append(word)
+        else:
+            out[-1] = longer
+    return out if len(out) <= lines else [*out[:lines - 1], out[lines - 1] + " \u2026"]
+
+
 def _text_box(ctx, text: str, place: tuple[float, float, bool], screen: tuple[int, int], th: Optional[dict] = None) -> None:
-    """One quiet line. `place` is the right edge and the top, or the bottom if the last value is true."""
+    """A few quiet lines. `place` is the right edge and the top, or the bottom if the last value is true."""
     ctx.set_font_size(20)
-    ext = ctx.text_extents(text)
-    w, h = ext.width + 36, 42
+    rows = _wrap(ctx, text, min(720, screen[0] - 60), 5)
+    w, h = max(ctx.text_extents(r).width for r in rows) + 36, 42 + 28 * (len(rows) - 1)
     right, y, above = place
     x = min(max(right - w, 12), screen[0] - w - 12)
     y = min(max(y - h if above else y, 8), screen[1] - h - 8)
@@ -389,8 +557,9 @@ def _text_box(ctx, text: str, place: tuple[float, float, bool], screen: tuple[in
     ctx.set_line_width(2)
     ctx.stroke()
     ctx.set_source_rgba(*th["fg"], 1)
-    ctx.move_to(x + 18 - ext.x_bearing, y + h / 2 + 7)
-    ctx.show_text(text)
+    for i, row in enumerate(rows):
+        ctx.move_to(x + 18, y + 28 + 28 * i)
+        ctx.show_text(row)
 
 
 def hint_place(st: OverlayState) -> tuple[float, float, bool]:
