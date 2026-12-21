@@ -94,6 +94,10 @@ for i, text in enumerate(sys.argv[3:]):
     pcm, rate = k.create(text, voice="am_michael", speed=1.0)
     soundfile.write(f"{sys.argv[2]}/say{i}.wav", numpy.concatenate([pcm, numpy.zeros(rate // 20, pcm.dtype)]), rate)
 '''
+def told(words):
+    return any(words in e["text"] for e in events if e["type"] == "say")
+
+
 STEPS = [  # said, what must be true afterwards, how long to give it (a negative time: must stay true all along)
     ("Switch to the text editor.", lambda: "Mousepad" in active(), 12),
     ("Type hello world in the terminal.", lambda: "helloworld" in typed().lower(), 12),
@@ -105,6 +109,11 @@ STEPS = [  # said, what must be true afterwards, how long to give it (a negative
     ("Remember that as command line.", lambda: any("command line" in e["text"].lower() for e in events if e["type"] == "say"), 12),
     ("Switch to the text editor.", lambda: "Mousepad" in active(), 12),
     ("Command line.", lambda: active() == "Terminal", 12),
+    ("Teach reading: switch to the text editor, then scroll down.", lambda: told("Learned \"reading\" (2 steps)"), 14),
+    ("Reading.", lambda: "Mousepad" in active(), 12),
+    ("Teach it a new command called notes.", lambda: told("What are the steps for \"notes\""), 14),
+    ("Switch to the text editor, then scroll down.", lambda: told("Learned \"notes\" (2 steps)"), 14),
+    ("Switch to the terminal.", lambda: active() == "Terminal", 12),
     ("What does the terminal window say right now?", lambda: any("hello" in e["text"].lower() for e in events if e["type"] == "say"), 25),
     ("Go to sleep.", asleep, 12),
     ("I was going to switch to the text editor, but never mind that now.", lambda: asleep() and active() == "Terminal", -8),

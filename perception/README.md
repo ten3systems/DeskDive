@@ -14,14 +14,14 @@ handsfree stop       # stop it from another terminal
 
 | You | It |
 |---|---|
-| say "switch to the terminal", "next tab", "type hello in the terminal" | does it, without a model |
+| say "switch to the terminal", "next tab", "type hello in the terminal", "scroll down in the editor", "in Firefox, go to example.com" | does it, without a model |
 | say "click this" while looking at it | clicks the nearest button or link to your gaze |
 | say "show me", then look at a ring | clicks what the ring is on |
-| say "scroll down in the editor", "what does this error mean?" | asks the local planner; the answer shows next to the dot |
+| ask in your own words, "what does this error mean?" | asks the local planner; the answer shows next to the dot |
 | look at the dot | opens the menu. Look at a circle to pick it |
 | say "go to sleep" | ignores you, except "computer, ..." and "wake up" |
 | say "undo" | takes back the last thing, where that is possible |
-| say "teach NAME: step, then step" | learns a list of steps. Say NAME to run it |
+| say "teach NAME, step, then step" | learns a list of steps (open, switch to, go to, press, type, scroll, wait). Say NAME to run it. With only a name, it asks for the steps |
 | say "ask codex to ..." | gives a coding agent a job, once one is set up (below) |
 
 A ring turning round the dot means it's working, two bars mean paused, a red line means muted,
@@ -47,7 +47,14 @@ DeskDive runs as a daemon under `handsfree`, so `deskdive mcp` can join it. An a
 see the screen, your gaze and your expression, and **sends what it sees to its own model**. For
 Claude Code or Codex that is a cloud model, so none is set up by default. To allow it:
 `deskdive connect claude-code`, with `DESKDIVE_PERCEPTION=1` in that server's environment.
-For "ask codex to ...", add an `[uplinks.codex]` section (see `deskdive.example.toml`).
+For "ask codex to ...", run `deskdive setup` and pick the agent it finds, or add to `deskdive.toml`:
+
+```toml
+[uplinks.codex]
+enabled = true
+kind = "acp"
+executable = "codex-acp"
+```
 
 ### Testing without a person
 

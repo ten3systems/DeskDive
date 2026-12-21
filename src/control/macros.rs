@@ -2,7 +2,12 @@
 //! or "remember that as gmail" after a command that worked. Saying the name replays the
 //! steps directly, without a model; each step is still admitted and checked like any
 //! other, and a failed step stops the rest.
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +96,8 @@ fn key(name: &str) -> String {
 pub(super) enum Teach {
     /// "teach NAME: steps" / "learn NAME: steps".
     Steps(String, String),
+    /// "teach NAME" and a pause: the steps come in the next sentence.
+    Name(String),
     /// "remember that as NAME" / "save that as NAME".
     Last(String),
     /// "forget NAME".
@@ -108,6 +115,9 @@ pub(super) fn teach(text: &str) -> Option<Teach> {
             return Some(Teach::Steps(key(name), steps.trim().to_string()));
         }
     }
+    if let Some(rest) = lower.strip_prefix("teach ") {
+        return spoken_steps(t.get(t.len() - rest.len()..)?);
+    }
     for p in [
         "remember that as ",
         "remember this as ",
@@ -121,6 +131,69 @@ pub(super) fn teach(text: &str) -> Option<Teach> {
         }
     }
     lower.strip_prefix("forget ").map(|n| Teach::Forget(key(n)))
+}
+
+/// Words that begin a step.
+const STEP_VERBS: &[&str] = &[
+    "press", "hit", "push", "type", "write", "wait", "open", "launch", "start", "switch", "focus",
+    "go", "show", "scroll", "next", "previous",
+];
+
+/// "NAME, step, then step" as a recogniser writes it: speech has no colon, so the
+/// name ends where the first step begins. "Teach me how to ..." is not teaching it.
+fn spoken_steps(rest: &str) -> Option<Teach> {
+    let mut words = rest.split_whitespace().peekable();
+    let bare = |w: &str| {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    while words.peek().is_some_and(|w| {
+        ["it", "you", "a", "the", "new", "command", "called", "named"].contains(&&*bare(w))
+    }) {
+        words.next();
+    }
+    let mut name = Vec::new();
+    while let Some(w) = words.next_if(|w| !STEP_VERBS.contains(&&*bare(w))) {
+        name.push(bare(w));
+    }
+    let steps = words.collect::<Vec<_>>().join(" ");
+    let person = ["me", "us", "him", "her", "them", "how", "yourself"];
+    if !(1..=4).contains(&name.len()) || person.contains(&&*name[0]) {
+        return None;
+    }
+    let name = key(&name.join(" "));
+    Some(if steps.is_empty() {
+        Teach::Name(name)
+    } else {
+        Teach::Steps(name, steps)
+    })
+}
+
+/// A name still waiting for its steps, and when it was given.
+static WAITING: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// "Teach NAME" without steps: ask for them.
+pub(super) fn ask_steps(name: String) -> String {
+    let ask = format!("What are the steps for \"{name}\"?");
+    *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, Instant::now()));
+    ask
+}
+
+/// Whether a name is waiting for its steps.
+pub(super) fn waiting() -> bool {
+    WAITING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(30))
+}
+
+/// The sentence after that question, if it begins like a step. Anything else drops the question.
+pub(super) fn answer_steps(text: &str) -> Option<Teach> {
+    let (name, at) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    let first = text.split_whitespace().next()?.to_lowercase();
+    (at.elapsed() < Duration::from_secs(30) && STEP_VERBS.contains(&&*first))
+        .then(|| Teach::Steps(name, text.trim().to_string()))
 }
 
 /// One spoken step as an action. `resolve` turns "open X" / "switch to X" /
@@ -165,11 +238,14 @@ pub(super) fn step(text: &str, resolve: impl Fn(&str) -> Option<Update>) -> Opti
 /// Split "a, then b; c and then d" into steps.
 fn split_steps(steps: &str) -> Vec<String> {
     let mut s = steps.to_string();
-    for sep in [" and then ", " then ", ";"] {
+    for sep in [" and then ", " then ", " Then ", ";", ". "] {
         s = s.replace(sep, ",");
     }
+    for verb in STEP_VERBS {
+        s = s.replace(&format!(" and {verb} "), &format!(",{verb} "));
+    }
     s.split(',')
-        .map(str::trim)
+        .map(|x| x.trim().trim_start_matches("and ").trim())
         .filter(|x| !x.is_empty())
         .map(String::from)
         .collect()
@@ -272,6 +348,46 @@ mod tests {
         );
         assert_eq!(teach("forget gmail"), Some(Teach::Forget("gmail".into())));
         assert_eq!(teach("open gmail"), None);
+        // As a recogniser writes it.
+        for said in [
+            "Teach Gmail, open Chrome, press control shift A, type Gmail and press enter.",
+            "Teach it a new command called Gmail. Open Chrome. Press control shift A. Then type Gmail, and press enter.",
+        ] {
+            let Some(Teach::Steps(name, steps)) = teach(said) else {
+                panic!("not teaching: {said}")
+            };
+            assert_eq!(name, "gmail");
+            let steps = split_steps(&steps.to_lowercase());
+            assert_eq!(
+                steps
+                    .iter()
+                    .map(|s| s.trim_end_matches('.'))
+                    .collect::<Vec<_>>(),
+                [
+                    "open chrome",
+                    "press control shift a",
+                    "type gmail",
+                    "press enter"
+                ]
+            );
+        }
+        assert_eq!(teach("teach me how to open Firefox"), None);
+        assert_eq!(teach("Teach it Gmail."), Some(Teach::Name("gmail".into())));
+        assert_eq!(
+            ask_steps("gmail".into()),
+            "What are the steps for \"gmail\"?"
+        );
+        assert_eq!(answer_steps("what time is it"), None);
+        assert_eq!(
+            answer_steps("press enter"),
+            None,
+            "the question was dropped"
+        );
+        ask_steps("gmail".into());
+        assert_eq!(
+            answer_steps("Press enter."),
+            Some(Teach::Steps("gmail".into(), "Press enter.".into()))
+        );
         let none = |_: &str| None;
         assert_eq!(
             step("press Control Shift A", none),

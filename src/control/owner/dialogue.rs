@@ -705,10 +705,14 @@ impl Owner {
         // Teaching, and replaying what was taught.
         if crate::hands_free()
             && let Some(teach) = super::super::macros::teach(&text)
+                .or_else(|| super::super::macros::answer_steps(&text))
         {
             let message = match teach {
                 super::super::macros::Teach::Steps(name, steps) => {
                     super::super::macros::learn(&name, &steps, taken, taught_step)
+                }
+                super::super::macros::Teach::Name(name) => {
+                    Ok(super::super::macros::ask_steps(name))
                 }
                 super::super::macros::Teach::Last(name) => {
                     super::super::macros::learn_last(&name, taken)
@@ -1961,6 +1965,7 @@ impl Owner {
                                             || instant::parse(words).is_some()
                                     })
                                     || super::super::macros::teach(&text).is_some()
+                                    || super::super::macros::waiting()
                                     || super::super::macros::find(&text).is_some()
                                     || super::super::undo::is_undo(&text)))))
                 {
@@ -2537,6 +2542,21 @@ fn taken(name: &str) -> bool {
 /// as a native action for X, resolved when it replays (the window may not be
 /// open yet while teaching).
 fn taught_step(text: &str) -> Option<Update> {
+    // "Scroll down" and "next tab" too. The step before may be what opens the browser.
+    let plain = text.trim().trim_end_matches(['.', '!']);
+    let browser = crate::desktop::WindowInfo {
+        id: String::new(),
+        title: String::new(),
+        app: Some("firefox".into()),
+        editable: None,
+        bounds: None,
+    };
+    if let Some(update @ Update::Ready(Action::Scroll { .. } | Action::Key { .. })) =
+        super::super::instant::parse(plain)
+            .or_else(|| super::super::instant::parse_browser(plain, Some(&browser)))
+    {
+        return Some(update);
+    }
     if let Some(update) = fast_path(text) {
         return Some(update);
     }
