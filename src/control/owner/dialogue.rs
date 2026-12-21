@@ -554,21 +554,7 @@ fn addressed<'a>(config: &ControlConfig, text: &'a str) -> Option<&'a str> {
     if !config.wake_enabled {
         return Some(text);
     }
-    let text = text.trim_start();
-    let separator = |c: char| c.is_whitespace() || ",:，：!！".contains(c);
-    config
-        .wake_words
-        .iter()
-        .map(|w| w.trim())
-        .filter(|w| !w.is_empty())
-        .filter_map(|word| {
-            let prefix = text.get(..word.len())?;
-            let rest = &text[word.len()..];
-            (prefix.eq_ignore_ascii_case(word)
-                && (!word.is_ascii() || rest.starts_with(separator) || rest.is_empty()))
-            .then(|| rest.trim_start_matches(separator))
-        })
-        .min_by_key(|s| s.len())
+    crate::models::decider::after_wake_word(text, &config.wake_words)
 }
 
 // A microphone owns at most one revision. A retraction, a different

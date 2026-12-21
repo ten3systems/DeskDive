@@ -32,6 +32,67 @@ impl Decider for NoopDecider {
     }
 }
 
+/// The command after a wake word, or None if the utterance doesn't call it.
+///
+/// The wake word may open the utterance ("Dive, click Save") or be called out
+/// mid-sentence ("so anyway, computer, open my calendar"): mid-sentence it must
+/// follow a comma or sentence break, as ASR writes a vocative, so "the
+/// computer is slow" or "Diver in the room" don't wake it. The earliest call wins.
+pub fn after_wake_word<'a>(text: &'a str, words: &[String]) -> Option<&'a str> {
+    let separator = |c: char| c.is_whitespace() || ",:，：!！".contains(c);
+    let breaks = |c: char| ",.;:!?，。；：！？—-".contains(c);
+    let lower = text.to_lowercase();
+    // Byte offsets in `lower` match `text` only when lowercasing keeps lengths.
+    let lower = if lower.len() == text.len() {
+        lower
+    } else {
+        return prefix_only(text, words, separator);
+    };
+    let mut best: Option<(usize, &'a str)> = None;
+    for word in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
+        let w = word.to_lowercase();
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(&w).map(|i| i + from) {
+            from = i + w.len().max(1);
+            let before = text[..i].trim_end_matches(char::is_whitespace);
+            let starts = before.is_empty() || before.ends_with(breaks);
+            let rest = &text[i + w.len()..];
+            let ends = !w.is_ascii()
+                || rest.is_empty()
+                || rest.starts_with(separator)
+                || rest.starts_with(breaks);
+            if starts && ends && best.is_none_or(|(b, _)| i < b) {
+                best = Some((
+                    i,
+                    rest.trim_start_matches(|c: char| separator(c) || breaks(c)),
+                ));
+                break;
+            }
+        }
+    }
+    best.map(|(_, rest)| rest)
+}
+
+fn prefix_only<'a>(
+    text: &'a str,
+    words: &[String],
+    separator: impl Fn(char) -> bool,
+) -> Option<&'a str> {
+    let text = text.trim_start();
+    words
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty())
+        .filter_map(|word| {
+            let prefix = text.get(..word.len())?;
+            let rest = &text[word.len()..];
+            (prefix.eq_ignore_ascii_case(word)
+                && (!word.is_ascii() || rest.starts_with(&separator) || rest.is_empty()))
+            .then(|| rest.trim_start_matches(&separator))
+        })
+        .min_by_key(|s| s.len())
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct LocalDecider {
     pub wake_words: Vec<String>,
@@ -48,19 +109,14 @@ fn normalized(text: &str) -> String {
 impl LocalDecider {
     fn classify(&self, transcript: &str, lines: &[String]) -> AddressabilityVerdict {
         use AddressabilityVerdict::*;
-        let text = normalized(transcript);
-        let mut phrase = text.as_str();
+        let mut text = normalized(transcript);
         if !self.wake_words.is_empty() {
-            let Some(rest) = self.wake_words.iter().find_map(|word| {
-                let word = normalized(word);
-                let rest = text.strip_prefix(&word)?;
-                (!word.is_empty() && (rest.is_empty() || rest.starts_with(' ') || !word.is_ascii()))
-                    .then_some(rest.trim_start())
-            }) else {
+            let Some(rest) = after_wake_word(transcript, &self.wake_words) else {
                 return Ignore;
             };
-            phrase = rest;
+            text = normalized(rest);
         }
+        let mut phrase = text.as_str();
         for prefix in ["could you ", "can you ", "please ", "请", "帮我"] {
             phrase = phrase.strip_prefix(prefix).unwrap_or(phrase).trim_start();
         }
@@ -319,5 +375,44 @@ fn risky(input: &RiskInput) -> bool {
             _ => true,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::after_wake_word;
+
+    fn w(text: &str) -> Option<&str> {
+        after_wake_word(text, &["Computer".to_string(), "Dive".to_string()])
+    }
+
+    #[test]
+    fn wake_word_at_start_or_called_out_mid_sentence() {
+        assert_eq!(w("Dive, click Save"), Some("click Save"));
+        assert_eq!(w("computer open my calendar"), Some("open my calendar"));
+        assert_eq!(
+            w(
+                "blah blah, computer, open my calendar and set an appointment Thursday for me and Steven"
+            ),
+            Some("open my calendar and set an appointment Thursday for me and Steven")
+        );
+        assert_eq!(w("So anyway. Computer: mute"), Some("mute"));
+        assert_eq!(w("Dive"), Some(""));
+    }
+
+    #[test]
+    fn mentions_are_not_calls() {
+        assert_eq!(w("the computer is slow"), None);
+        assert_eq!(w("Diver in the room"), None);
+        assert_eq!(w("my computers, all of them"), None);
+        assert_eq!(w("I said computer then left"), None);
+    }
+
+    #[test]
+    fn earliest_call_wins() {
+        assert_eq!(
+            w("Dive, tell the computer, hi"),
+            Some("tell the computer, hi")
+        );
     }
 }

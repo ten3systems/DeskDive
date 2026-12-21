@@ -22,7 +22,7 @@ mod openai;
 mod vlx;
 
 pub use composite::CompositeDecider;
-pub use local::{LocalDecider, NoopDecider};
+pub use local::{LocalDecider, NoopDecider, after_wake_word};
 
 pub type Decision<T> = BoxFuture<'static, Result<T, ModelError>>;
 
