@@ -469,9 +469,11 @@ impl Work {
                     }
                     name @ ("open_url" | "launch_app" | "focus_window") => {
                         self.wait(native::launch(name, &target)).await?;
-                        if name == "focus_window" {
-                            predicate = Some(OsPredicate::WindowTitleContains(target));
-                        }
+                        predicate = Some(match name {
+                            "focus_window" => OsPredicate::WindowTitleContains(target),
+                            "launch_app" => OsPredicate::WindowOpened(target),
+                            _ => OsPredicate::WindowOpened(String::new()),
+                        });
                         let receipt = Receipt {
                             observation_id: id,
                             started_at,
@@ -542,10 +544,35 @@ impl Work {
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
         }
-        let after = match self.after(receipt).await {
+        let mut after = match self.after(receipt).await {
             Ok(frame) => frame,
             Err(failure) => return Ok(failure),
         };
+        // Windows open and take focus a moment after the command returns: wait for
+        // the OS evidence (up to 3 s) rather than judging the first frame.
+        if let Some(predicate) = &predicate {
+            for _ in 0..12 {
+                let probe = Check {
+                    target_roi,
+                    before: before.clone(),
+                    after: after.clone(),
+                    expected_effect: String::new(),
+                    predicate: Some(predicate.clone()),
+                    stop_condition: None,
+                };
+                if matches!(
+                    crate::models::verify::evaluate(&probe, None),
+                    Verdict::Confirmed { .. }
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                after = match self.after(receipt).await {
+                    Ok(frame) => frame,
+                    Err(failure) => return Ok(failure),
+                };
+            }
+        }
         let observation_id = after.observation_id;
         let check = Check {
             target_roi,

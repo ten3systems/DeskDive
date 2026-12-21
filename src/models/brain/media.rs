@@ -6,6 +6,66 @@ use serde_json::Value;
 
 use crate::{control::ResultMsg, models::ModelError};
 
+tokio::task_local! {
+    /// The part of the observation the planner's screenshot showed, while its reply is parsed.
+    pub(crate) static VIEW: Option<View>;
+}
+
+/// A crop of the observation, as fractions of its width and height. The planner
+/// sees only the focused window (upstream #188: grounding 13/17 -> 17/17), and
+/// its points are fractions of that image; `to_screen` is the one place they
+/// become fractions of the screen, so everything downstream stays screen-relative.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct View {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl View {
+    /// The focused window's part of the screen, or None to send the whole screen
+    /// (no focused window, unknown bounds, or a window that fills the screen).
+    pub(crate) fn of(o: &crate::desktop::Observation) -> Option<Self> {
+        let win = o.active_window.as_ref()?.bounds?;
+        let b = o.bounds;
+        let x0 = win.x.max(b.x);
+        let y0 = win.y.max(b.y);
+        let x1 = (i64::from(win.x) + i64::from(win.width)).min(i64::from(b.x) + i64::from(b.width));
+        let y1 =
+            (i64::from(win.y) + i64::from(win.height)).min(i64::from(b.y) + i64::from(b.height));
+        let (w, h) = (x1 - i64::from(x0), y1 - i64::from(y0));
+        if w < 200 || h < 150 || b.width == 0 || b.height == 0 {
+            return None;
+        }
+        let view = Self {
+            x: f64::from(x0 - b.x) / f64::from(b.width),
+            y: f64::from(y0 - b.y) / f64::from(b.height),
+            w: w as f64 / f64::from(b.width),
+            h: h as f64 / f64::from(b.height),
+        };
+        (view.w * view.h < 0.9).then_some(view)
+    }
+
+    pub(crate) fn crop(&self, frame: &RgbaImage) -> RgbaImage {
+        let (fw, fh) = (f64::from(frame.width()), f64::from(frame.height()));
+        let x = (self.x * fw).round() as u32;
+        let y = (self.y * fh).round() as u32;
+        let w = ((self.w * fw).round() as u32).clamp(1, frame.width() - x.min(frame.width() - 1));
+        let h = ((self.h * fh).round() as u32).clamp(1, frame.height() - y.min(frame.height() - 1));
+        image::imageops::crop_imm(frame, x, y, w, h).to_image()
+    }
+
+    /// An image fraction to a screen fraction. Out-of-range input is left alone
+    /// so validation still rejects it.
+    pub(crate) fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return (x, y);
+        }
+        (self.x + x * self.w, self.y + y * self.h)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Vision {
     pub vision_max_edge: u32,
@@ -110,4 +170,27 @@ pub(in crate::models) fn pcm(encoded: &str) -> Result<crate::models::Pcm, ModelE
         .iter()
         .map(|s| i16::from_le_bytes(*s))
         .collect())
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::View;
+
+    #[test]
+    fn image_fractions_map_to_the_screen_through_the_crop() {
+        // A window at (2560,360) sized 1280x720 on a 5120x1440 screen.
+        let v = View {
+            x: 0.5,
+            y: 0.25,
+            w: 0.25,
+            h: 0.5,
+        };
+        assert_eq!(v.to_screen(0.0, 0.0), (0.5, 0.25));
+        assert_eq!(v.to_screen(1.0, 1.0), (0.75, 0.75));
+        assert_eq!(v.to_screen(0.5, 0.5), (0.625, 0.5));
+        // Out of range stays as is, so validation still rejects it.
+        assert_eq!(v.to_screen(69.0, 0.5), (69.0, 0.5));
+        let frame = image::RgbaImage::new(5120, 1440);
+        assert_eq!(v.crop(&frame).dimensions(), (1280, 720));
+    }
 }

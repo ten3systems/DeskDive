@@ -319,6 +319,8 @@ pub struct Check {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OsPredicate {
     FocusChanged,
+    /// A launch or page load: the front window is now the named app, or it changed.
+    WindowOpened(String),
     WindowTitleContains(String),
     /// Local comparison only. Clipboard contents stay out of the visual request.
     ClipboardMatches {

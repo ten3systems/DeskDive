@@ -82,8 +82,25 @@ fn unknown() -> Verdict {
     }
 }
 
-pub(super) fn evaluate(check: &Check, roi: Option<Rect>) -> Verdict {
+pub(crate) fn evaluate(check: &Check, roi: Option<Rect>) -> Verdict {
     match &check.predicate {
+        Some(OsPredicate::WindowOpened(name)) => {
+            let (Some(before), Some(after)) =
+                (&check.before.active_window, &check.after.active_window)
+            else {
+                return unknown();
+            };
+            let name = name.trim().to_lowercase();
+            let named = !name.is_empty()
+                && format!("{} {}", after.title, after.app.as_deref().unwrap_or(""))
+                    .to_lowercase()
+                    .contains(&name);
+            verdict(
+                named || before.id != after.id || before.title != after.title,
+                "A window opened or changed",
+                "No window opened or changed",
+            )
+        }
         Some(OsPredicate::WindowTitleContains(needle)) => {
             let Some(window) = &check.after.active_window else {
                 return unknown();

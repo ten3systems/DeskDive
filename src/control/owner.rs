@@ -546,18 +546,7 @@ impl Owner {
                 let _ = reply.send(self.interrupt(Terminated).await);
             }
             Control::CancelTask(reply) => {
-                let result = if matches!(self.status.state, Running | Reviewing) {
-                    match self.interrupt(Ready).await {
-                        Ok(()) => {
-                            self.listen();
-                            self.present().await.map_err(ControlError::from)
-                        }
-                        error => error,
-                    }
-                } else {
-                    Ok(())
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(self.cancel_task().await);
             }
             Control::BeginEdit(reply) => {
                 let _ = reply.send(self.begin_edit().await);

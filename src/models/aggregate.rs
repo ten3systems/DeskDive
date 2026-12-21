@@ -588,7 +588,7 @@ impl Verify for Gateway {
                     input["target_roi"] = json!(roi);
                 }
                 match check.predicate {
-                    Some(OsPredicate::FocusChanged) => {
+                    Some(OsPredicate::FocusChanged | OsPredicate::WindowOpened(_)) => {
                         input["predicate"] = json!({"type":"focus_changed"})
                     }
                     Some(OsPredicate::WindowTitleContains(text)) => {

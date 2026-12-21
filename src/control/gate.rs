@@ -317,18 +317,57 @@ fn words(text: &str) -> Vec<String> {
 /// typed or spoken words), so it runs without a card. Nothing destructive, no
 /// shell words, and no Enter in a terminal ever qualifies: those still get a card,
 /// as does anything the command doesn't name (which is how an injected step shows).
-pub(super) fn asked(update: &Update, command: &str, terminal_focused: bool) -> bool {
+pub(super) fn asked(update: &Update, command: &str, terminal_focused: Option<bool>) -> bool {
     let said = words(command);
+    // Words that say what to do, not what to do it to: never enough to name a target.
+    let filler = |w: &str| {
+        w.len() < 3
+            || matches!(
+                w,
+                "the"
+                    | "and"
+                    | "window"
+                    | "app"
+                    | "application"
+                    | "https"
+                    | "http"
+                    | "www"
+                    | "open"
+                    | "launch"
+                    | "start"
+                    | "run"
+                    | "switch"
+                    | "focus"
+                    | "bring"
+                    | "show"
+                    | "please"
+                    | "into"
+                    | "onto"
+                    | "then"
+                    | "new"
+                    | "tab"
+            )
+    };
     let names = |target: &str| {
         words(target)
             .iter()
-            .filter(|w| {
-                !matches!(
-                    w.as_str(),
-                    "the" | "window" | "app" | "application" | "https" | "http" | "www"
-                )
+            .filter(|w| !filler(w))
+            .any(|w| said.iter().any(|s| !filler(s) && s == w))
+    };
+    // The page's host, as the person said it: "go to example.com".
+    let host_said = |target: &str| {
+        let full = if target.contains("://") {
+            target.to_string()
+        } else {
+            format!("https://{target}")
+        };
+        url::Url::parse(&full)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_lowercase())
             })
-            .any(|w| said.contains(w))
+            .is_some_and(|host| said.iter().any(|s| s.trim_start_matches("www.") == host))
     };
     if destructive(command) && !matches!(update, Update::SemanticAction { .. }) {
         // "delete the file" still gets its card for the key or click that deletes.
@@ -340,32 +379,27 @@ pub(super) fn asked(update: &Update, command: &str, terminal_focused: bool) -> b
             target,
             expected_effect,
         } => {
-            matches!(
-                intent.to_ascii_lowercase().as_str(),
-                "launch_app" | "open_url" | "focus_window"
-            ) && !shell(target)
-                && !destructive(intent)
+            let intent = intent.to_ascii_lowercase();
+            !shell(target)
                 && !destructive(expected_effect)
-                && (!destructive(target) || intent.eq_ignore_ascii_case("focus_window"))
-                && names(target)
+                && match intent.as_str() {
+                    "open_url" => !destructive(target) && host_said(target),
+                    "launch_app" => !destructive(target) && names(target),
+                    "focus_window" => names(target),
+                    _ => false,
+                }
         }
         Update::Ready(Action::Key { chord }) => {
             let keys = chord.join("+").to_ascii_lowercase();
             let enter = matches!(keys.as_str(), "enter" | "return" | "kp_enter");
             let new_terminal = matches!(keys.as_str(), "ctrl+alt+t" | "control+alt+t");
+            // Enter only where the front window is known and isn't a terminal or a run box.
             (enter
-                && !terminal_focused
+                && terminal_focused == Some(false)
                 && said.iter().any(|w| {
                     matches!(
                         w.as_str(),
-                        "enter"
-                            | "return"
-                            | "search"
-                            | "go"
-                            | "open"
-                            | "navigate"
-                            | "visit"
-                            | "load"
+                        "enter" | "return" | "search" | "go" | "navigate" | "visit" | "load"
                     )
                 }))
                 || (new_terminal && said.iter().any(|w| w == "terminal"))
@@ -375,8 +409,9 @@ pub(super) fn asked(update: &Update, command: &str, terminal_focused: bool) -> b
 }
 
 /// A terminal window is in front: Enter there runs whatever is on the line.
-pub(super) fn terminal_focused(observation: &Observation) -> bool {
-    observation.active_window.as_ref().is_some_and(|w| {
+/// None when the front window is unknown.
+pub(super) fn terminal_focused(observation: &Observation) -> Option<bool> {
+    observation.active_window.as_ref().map(|w| {
         let text = format!("{} {}", w.title, w.app.as_deref().unwrap_or("")).to_lowercase();
         [
             "terminal",
@@ -688,34 +723,50 @@ mod tests {
         assert!(asked(
             &semantic("launch_app", "Firefox"),
             "Open Firefox.",
-            false
+            None
         ));
         assert!(asked(
             &semantic("focus_window", "TURBO Terminal"),
             "switch to the terminal",
-            false
+            None
         ));
         assert!(asked(
             &semantic("open_url", "https://example.com"),
             "go to example.com",
-            false
+            None
         ));
-        assert!(asked(&key(&["Return"]), "go to example.com", false));
+        assert!(asked(&key(&["Return"]), "go to example.com", Some(false)));
         // Not what was said, or risky, or Enter in a terminal: the card stays.
         assert!(!asked(
             &semantic("launch_app", "gnome-terminal"),
             "open firefox",
-            false
+            None
         ));
         assert!(!asked(
             &semantic("open_url", "https://evil.example"),
             "go to example.com",
-            false
+            None
         ));
-        assert!(!asked(&key(&["Return"]), "go to example.com", true));
-        assert!(!asked(&key(&["Return"]), "type hello world", false));
-        assert!(!asked(&key(&["Delete"]), "delete the line", false));
-        assert!(!asked(&semantic("launch_app", "rm"), "run rm", false));
+        assert!(!asked(&key(&["Return"]), "go to example.com", Some(true)));
+        assert!(!asked(&key(&["Return"]), "go to example.com", None));
+        assert!(!asked(&key(&["Return"]), "type hello world", Some(false)));
+        assert!(!asked(
+            &semantic("open_url", "https://evil.example/go"),
+            "go to example.com",
+            None
+        ));
+        assert!(!asked(
+            &semantic("open_url", "https://evil.example/?q=example.com"),
+            "go to example.com",
+            None
+        ));
+        assert!(!asked(
+            &semantic("launch_app", "open"),
+            "open firefox",
+            None
+        ));
+        assert!(!asked(&key(&["Delete"]), "delete the line", Some(false)));
+        assert!(!asked(&semantic("launch_app", "rm"), "run rm", None));
         assert!(!requires_review(&semantic("focus_window", "Terminal")));
     }
 

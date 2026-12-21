@@ -472,6 +472,7 @@ impl<C: Codec> Brain for Client<C> {
                 .clone();
             let mut input = Box::pin(input.peekable());
             let mut screen = None;
+            let mut view: Option<media::View> = None;
             let mut after_finish = false;
             while let Some(item) = input.next().await {
                 tokio::task::consume_budget().await;
@@ -552,13 +553,21 @@ impl<C: Codec> Brain for Client<C> {
                 if let Some((o, revision)) = screen.take() {
                     history.epoch.offer(&o, revision, &mut scene);
                     let vision = &client.config.vision;
-                    let image = media::jpeg(o.frame, vision.vision_max_edge).await?;
+                    view = media::View::of(&o);
+                    let frame = match &view {
+                        Some(v) => std::sync::Arc::new(v.crop(&o.frame)),
+                        None => o.frame,
+                    };
+                    let image = media::jpeg(frame, vision.vision_max_edge).await?;
                     client
                         .codec
                         .attach_image(&mut turn, image, &vision.image_detail)?;
                 }
-                client
-                    .respond(&ctx, &mut history, turn, scene, &item, &events)
+                media::VIEW
+                    .scope(
+                        view,
+                        client.respond(&ctx, &mut history, turn, scene, &item, &events),
+                    )
                     .await?;
             }
             Ok(())

@@ -97,8 +97,12 @@ impl SafetyAdmission {
             && let Some(command) = &self.asked
         {
             let enter = matches!(update, Update::Ready(Action::Key { .. }));
-            let terminal =
-                enter && gate::terminal_focused(&work.capture(work.capture_request.clone()).await?);
+            let terminal = if enter {
+                gate::terminal_focused(&work.capture(work.capture_request.clone()).await?)
+            } else {
+                None
+            };
+            tracing::debug!(?terminal, %command, "asked check");
             if gate::asked(update, command, terminal) {
                 return Ok(AdmissionDecision::Allow);
             }

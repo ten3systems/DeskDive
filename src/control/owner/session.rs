@@ -205,6 +205,16 @@ impl Owner {
         self.status.generation_id += 1;
     }
 
+    /// Drop the command in progress and go back to listening; the session stays.
+    pub(super) async fn cancel_task(&mut self) -> Result<(), ControlError> {
+        if !matches!(self.status.state, Running | Reviewing) {
+            return Ok(());
+        }
+        self.interrupt(Ready).await?;
+        self.listen();
+        self.present().await.map_err(ControlError::from)
+    }
+
     pub(super) fn retire_generation(&mut self) {
         self.clear_turn();
         self.dialogue = None;

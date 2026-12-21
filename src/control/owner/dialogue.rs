@@ -1634,7 +1634,13 @@ impl Owner {
                     .to_ascii_lowercase()
                     .as_str()
                 {
-                    "stop" | "emergency stop" | "停止" | "停" => {
+                    // Matched here, before any model: a stop must not depend on one.
+                    // "stop" drops the task and keeps listening; quitting needs "emergency stop".
+                    "stop" | "stop it" | "stop that" | "never mind" | "nevermind" | "停" => {
+                        let _ = self.cancel_task().await;
+                        return;
+                    }
+                    "emergency stop" | "停止" => {
                         let _ = self.interrupt(Terminated).await;
                         return;
                     }

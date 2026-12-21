@@ -36,7 +36,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
     let coordinate = json!({"type":"number", "minimum":0, "maximum":1});
     let point = json!({
         "type":"object",
-        "description":"Fraction of the screen from top left (0,0) to bottom right (1,1). Use [0,1] on each axis, never pixels or [0,1000].",
+        "description":"Fraction of the screenshot image from top left (0,0) to bottom right (1,1). Use [0,1] on each axis, never pixels or [0,1000].",
         "properties":{"x":coordinate,"y":coordinate},"required":["x","y"]
     });
     let string = json!({"type":"string"});
@@ -45,7 +45,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             r#"Provide an object with a short query naming only the visible control label (2-4 words, e.g. Issues tab, without surrounding landmarks). A grounding model locates the target. Use query only, never coordinates."#
         }
         super::MotorMode::Direct => {
-            r#"Use {"point":{"x":0.75,"y":0.2}} with normalized screen coordinates for a clearly visible target. Text grounding is unavailable."#
+            r#"Use {"point":{"x":0.75,"y":0.2}} with fractions of the screenshot image for a clearly visible target. Text grounding is unavailable."#
         }
         super::MotorMode::Unspecified => {
             r#"Choose exactly one. Prefer {"point":{"x":0.75,"y":0.2}} for visible controls. Use {"query":"button label"} only with a grounding model."#
@@ -590,10 +590,11 @@ fn point(value: &Value, field: &str) -> Result<NormPoint, ModelError> {
             .as_f64()
             .ok_or_else(|| invalid(format!("{field}.{key} must be a number in [0,1]")))
     };
-    Ok(NormPoint {
-        x: axis("x")?,
-        y: axis("y")?,
-    })
+    let (x, y) = (axis("x")?, axis("y")?);
+    let (x, y) = super::media::VIEW
+        .try_with(|view| view.map_or((x, y), |v| v.to_screen(x, y)))
+        .unwrap_or((x, y));
+    Ok(NormPoint { x, y })
 }
 
 fn rect(value: &Value, field: &str) -> Result<Rect, ModelError> {
