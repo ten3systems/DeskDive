@@ -685,7 +685,56 @@ impl Owner {
             }
             return;
         }
-        let gaze_click = if self.desktop.capabilities().capture {
+        // Teaching, and replaying what was taught.
+        if let Some(teach) = super::super::macros::teach(&text) {
+            let message = match teach {
+                super::super::macros::Teach::Steps(name, steps) => {
+                    super::super::macros::learn(&name, &steps, taken, taught_step)
+                }
+                super::super::macros::Teach::Last(name) => {
+                    super::super::macros::learn_last(&name, taken)
+                }
+                super::super::macros::Teach::Forget(name) => super::super::macros::forget(&name),
+            };
+            self.decline(reply, message.unwrap_or_else(|e| e));
+            return;
+        }
+        let taught = self
+            .desktop
+            .capabilities()
+            .capture
+            .then(|| super::super::macros::find(&text))
+            .flatten();
+        // A replay answers its caller at once: a step that fails stops the list
+        // with a message, rather than failing the command (and a typed session).
+        let reply = match (&taught, reply) {
+            (Some((name, _)), reply) => {
+                let _ = self
+                    .events
+                    .send(SessionEvent::Text(format!("Running \"{name}\".\n")));
+                match reply {
+                    Some(CommandReply::Accepted(tx)) => {
+                        let _ = tx.send(Ok(()));
+                    }
+                    Some(CommandReply::Terminal(tx)) => {
+                        let _ = tx.send(Ok(CommandOutcome::Completed));
+                    }
+                    None => {}
+                }
+                None
+            }
+            (None, reply) => reply,
+        };
+        let text = match &taught {
+            Some((_, m)) => m.said.clone(),
+            None => {
+                if !super::super::undo::is_undo(&text) {
+                    super::super::macros::start_recording(&text);
+                }
+                text
+            }
+        };
+        let gaze_click = if taught.is_none() && self.desktop.capabilities().capture {
             self.gaze_click(&text)
         } else {
             None
@@ -705,7 +754,14 @@ impl Owner {
         } else {
             None
         };
-        let instant = if undo.is_some() {
+        let mut queued = None;
+        let instant = if let Some((name, m)) = taught {
+            tracing::info!("Replaying \"{name}\" ({} steps)", m.steps.len());
+            let mut steps = std::collections::VecDeque::from(m.steps);
+            let first = steps.pop_front();
+            queued = Some(steps);
+            first
+        } else if undo.is_some() {
             undo
         } else if origin == CommandOrigin::CommittedSpeech
             && let Some(literal) = dictation(&text)
@@ -827,6 +883,11 @@ impl Owner {
             return;
         }
         self.begin_turn();
+        // A taught list's other steps, set after begin_turn (which clears the last turn's).
+        if let Some(steps) = queued {
+            self.macro_queue = steps;
+            super::super::macros::set_replaying(true);
+        }
         self.command_origin = Some(origin);
         self.command_acted = false;
         let reply = match reply {
@@ -1588,6 +1649,30 @@ impl Owner {
             self.settle_turn().await;
             return false;
         }
+        if self.instant_turn && self.macro_queue.is_empty() && super::super::macros::replaying() {
+            super::super::macros::set_replaying(false);
+            if !super::super::macros::step_ok() {
+                let _ = self
+                    .events
+                    .send(SessionEvent::Text("The last step didn't work.\n".into()));
+            }
+        }
+        if self.instant_turn {
+            // The next step of a taught list, once the last one went through.
+            if !self.macro_queue.is_empty() {
+                if super::super::macros::step_ok() {
+                    let next = self.macro_queue.pop_front().unwrap();
+                    self.submit_instant(next, None).await;
+                    return false;
+                }
+                let left = self.macro_queue.len();
+                self.macro_queue.clear();
+                super::super::macros::set_replaying(false);
+                let _ = self.events.send(SessionEvent::Text(format!(
+                    "A step didn't work, so I stopped ({left} left).\n"
+                )));
+            }
+        }
         // Keep the epoch channel available for local memory reloads between turns.
         if (self.models.capabilities.brain_audio_input || self.config.memory.enabled)
             && self
@@ -1751,6 +1836,8 @@ impl Owner {
                         && (instant::parse(&text).is_some()
                             || instant::deictic(&text).is_some()
                             || fast_path_phrase(&text)
+                            || super::super::macros::teach(&text).is_some()
+                            || super::super::macros::find(&text).is_some()
                             || super::super::undo::is_undo(&text)))
                 {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
@@ -2429,4 +2516,41 @@ fn fast_path(text: &str) -> Option<Update> {
         let _ = text;
         None
     }
+}
+
+/// Whether a name for a taught list already means a built-in command.
+fn taken(name: &str) -> bool {
+    instant::parse(name).is_some()
+        || instant::deictic(name).is_some()
+        || fast_path_phrase(name)
+        || super::super::undo::is_undo(name)
+        || matches!(
+            name,
+            "stop" | "stop it" | "cancel" | "never mind" | "emergency stop" | "go to sleep"
+        )
+}
+
+/// A taught "open/switch to/go to X" step: resolved now if it can be, else kept
+/// as a native action for X, resolved when it replays (the window may not be
+/// open yet while teaching).
+fn taught_step(text: &str) -> Option<Update> {
+    if let Some(update) = fast_path(text) {
+        return Some(update);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (verb, name) = super::native::fast_phrase(text)?;
+        let intent = match verb {
+            "go to" => "open_url",
+            "open" | "open up" | "launch" | "start" => "launch_app",
+            _ => "focus_window",
+        };
+        Some(Update::SemanticAction {
+            expected_effect: format!("{name} is in front"),
+            intent: intent.into(),
+            target: name,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
 }

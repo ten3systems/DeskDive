@@ -14,6 +14,7 @@ mod canvas;
 pub mod claim;
 mod gate;
 mod instant;
+mod macros;
 mod motion;
 mod native;
 mod owner;

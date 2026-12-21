@@ -120,6 +120,8 @@ pub(super) struct Owner {
     pending: Option<Pending>,
     active_command: Option<ToolCall>,
     hud_command: Option<Arc<str>>,
+    /// The rest of a taught step list being replayed; each runs after the last succeeds.
+    macro_queue: std::collections::VecDeque<Update>,
     hud_seq: Arc<AtomicU64>,
     has_partial: bool,
     review_observation: Option<u64>,
@@ -230,6 +232,7 @@ impl Owner {
             pending: None,
             active_command: None,
             hud_command: None,
+            macro_queue: Default::default(),
             hud_seq: Arc::default(),
             has_partial: false,
             review_observation: None,
@@ -1406,7 +1409,13 @@ impl Owner {
                     })
                     .flatten();
                 let label = undo::label(&update);
-                let result = work.execute(update, instant, pin.as_ref()).await?;
+                let recorded = update.clone();
+                super::macros::step_done(false);
+                let result = match work.execute(update, instant, pin.as_ref()).await {
+                    // A taught step that errors ends the list, not the session.
+                    Err(e) if super::macros::replaying() => ResultMsg::Failed(e.to_string()),
+                    other => other?,
+                };
                 // What "oops" would undo: only after an action that went through.
                 if acts
                     && matches!(
@@ -1423,6 +1432,8 @@ impl Owner {
                         before.as_ref().and_then(|b| b.active_window.as_ref()),
                         label,
                     );
+                    super::macros::record_step(&recorded);
+                    super::macros::step_done(true);
                 }
                 if instant {
                     work.last = None;

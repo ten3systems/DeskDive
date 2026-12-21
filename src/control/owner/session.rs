@@ -200,6 +200,8 @@ impl Owner {
         self.audio_queue.clear();
         self.clear_playback();
         self.hud_command = None;
+        self.macro_queue.clear();
+        super::super::macros::set_replaying(false);
         self.instant_turn = false;
         self.takeover_until = None;
         self.status.generation_id += 1;

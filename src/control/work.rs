@@ -433,6 +433,7 @@ impl Work {
             };
             // Ctrl+Z from "oops" is checked against its own window before it runs.
             if !super::undo::needs_window(&update)
+                && !super::macros::replaying()
                 && !instant::is_browser(fresh.active_window.as_ref())
             {
                 return Ok(ResultMsg::Failed(
