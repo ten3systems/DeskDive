@@ -1395,7 +1395,28 @@ impl Owner {
                 } else {
                     None
                 };
+                let inverse = acts
+                    .then(|| {
+                        undo::inverse(
+                            &update,
+                            before.as_ref().and_then(|b| b.active_window.as_ref()),
+                        )
+                    })
+                    .flatten();
                 let result = work.execute(update, instant, pin.as_ref()).await?;
+                // What "oops" would undo: only after an action that went through.
+                if acts
+                    && matches!(
+                        result,
+                        ResultMsg::Executed { .. }
+                            | ResultMsg::Verified(Evidence {
+                                verdict: Verdict::Confirmed { .. } | Verdict::Uncertain { .. },
+                                ..
+                            })
+                    )
+                {
+                    undo::record(inverse);
+                }
                 if instant {
                     work.last = None;
                     return Ok(result);

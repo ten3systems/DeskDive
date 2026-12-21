@@ -17,6 +17,7 @@ mod instant;
 mod motion;
 mod native;
 mod owner;
+pub mod undo;
 pub mod validation;
 mod work;
 

@@ -381,6 +381,16 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     intent: Some(intent),
                     ..
                 } => (format!("{gesture}:{intent}"), action_for(&intent, None)),
+                // A head shake right after an action means "oops". At any other
+                // time it is conversation and is ignored.
+                PerceptionEvent::Gesture { gesture, .. }
+                    if gesture == "shake"
+                        && crate::control::undo::pending_within(
+                            crate::control::undo::SHAKE_WINDOW,
+                        ) =>
+                {
+                    ("shake:undo".into(), MenuAction::Command("undo".into()))
+                }
                 _ => continue,
             };
             tracing::info!(

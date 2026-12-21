@@ -685,7 +685,11 @@ impl Owner {
             }
             return;
         }
-        let instant = if origin == CommandOrigin::CommittedSpeech
+        let instant = if super::super::undo::is_undo(&text)
+            && let Some(inverse) = super::super::undo::take(super::super::undo::FRESH)
+        {
+            Some(inverse)
+        } else if origin == CommandOrigin::CommittedSpeech
             && let Some(literal) = dictation(&text)
         {
             Some(Update::Ready(Action::Text(literal.into())))
@@ -1618,7 +1622,8 @@ impl Owner {
                     || (self.desktop.capabilities().capture
                         && (instant::parse(&text).is_some()
                             || self.gaze_click(&text).is_some()
-                            || fast_path(&text).is_some()))
+                            || fast_path(&text).is_some()
+                            || super::super::undo::is_undo(&text)))
                 {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
                         .await;
