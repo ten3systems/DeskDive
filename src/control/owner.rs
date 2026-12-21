@@ -1251,6 +1251,13 @@ impl Owner {
             return;
         }
         self.status.next_seq += 1;
+        // A planner that says "stop" means its task is over, not that you want
+        // DeskDive to quit: hands-free would be deaf without your knowing why.
+        if from_brain && crate::hands_free() && matches!(update, Update::Ready(Action::Stop)) {
+            let result = self.cancel_task().await.map(|_| self.ack());
+            self.respond(reply, result);
+            return;
+        }
         if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
             let state = if matches!(update, Update::Cancelled(_)) {
                 Paused

@@ -229,8 +229,30 @@ async fn catch_up(events: &mut Receiver<PerceptionEvent>, control: &ControlHandl
             Err(_) => break,
         }
     }
-    if stop && let Err(e) = control.stop().await {
+    if stop && let Err(e) = control.cancel_task().await {
         tracing::warn!("Perception stop failed: {e}");
+    }
+}
+
+/// A refused wink or swipe looks like a broken one: say why at the dot, at most
+/// every 20 seconds, since some winks are only blinks.
+async fn say_if_stopped(
+    perception: &PerceptionHandle,
+    control: &ControlHandle,
+    told: &mut Option<std::time::Instant>,
+) {
+    if told.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(20)) {
+        return;
+    }
+    let text = match control.status().await.map(|s| s.state) {
+        Ok(SessionState::Paused) => "Paused. Look at the dot and pick Carry on.",
+        Ok(SessionState::Terminated) => "Stopped. Look at the dot and pick Carry on.",
+        _ => return,
+    };
+    *told = Some(std::time::Instant::now());
+    let msg = serde_json::json!({"type": "say", "text": text});
+    if let Err(e) = perception.tell(msg, "say").await {
+        tracing::debug!("Perception did not show it: {e}");
     }
 }
 
@@ -408,6 +430,7 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
         let connected = perception.connected();
         let sleep = perception.sleep_state();
         let mut events = perception.subscribe();
+        let mut told = None;
         loop {
             let ev = match events.recv().await {
                 Ok(ev) => ev,
@@ -422,7 +445,7 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
             // Nor does anything sent before a sleep, except a Stop.
             if sleep.borrow().asleep {
                 if is_stop(&ev)
-                    && let Err(e) = control.stop().await
+                    && let Err(e) = control.cancel_task().await
                 {
                     tracing::warn!("Perception stop failed: {e}");
                 }
@@ -447,6 +470,7 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 tracing::info!("Perception: {by:?} -> focus {id:?}");
                 if let Err(e) = focus_window(&control, id).await {
                     tracing::warn!("Window focus failed: {e}");
+                    say_if_stopped(&perception, &control, &mut told).await;
                 }
                 catch_up(&mut events, &control).await;
                 continue;
@@ -492,16 +516,12 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     Ok(s) => control.set_muted(!s.muted).await,
                     Err(e) => Err(e),
                 },
-                // Pause only: a pause is often a physical takeover (grabbing
-                // the mouse), and a gaze dwell must not undo it. Resume stays
-                // on the tray, keyboard or a spoken request.
+                // The petal says "Carry on" while paused or stopped, so it must.
+                // A locked screen never gets here: ddperc is asleep then.
                 MenuAction::PauseResume => match control.status().await {
                     // Stopped too: with the daemon, DeskDive is still there to carry on.
                     Ok(s) if matches!(s.state, SessionState::Paused | SessionState::Terminated) => {
-                        tracing::info!(
-                            "Perception: already paused; resume from the tray, keyboard or by voice."
-                        );
-                        Ok(())
+                        control.resume().await
                     }
                     Ok(_) => control.pause().await,
                     Err(e) => Err(e),
@@ -512,12 +532,14 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 MenuAction::Scroll(delta) => {
                     if let Err(e) = scroll(&control, &perception, delta).await {
                         tracing::warn!("Perception scroll failed: {e}");
+                        say_if_stopped(&perception, &control, &mut told).await;
                     }
                     Ok(())
                 }
                 MenuAction::Workspace(dir) => {
                     if let Err(e) = switch_workspace(&control, dir).await {
                         tracing::warn!("Perception workspace switch failed: {e}");
+                        say_if_stopped(&perception, &control, &mut told).await;
                     }
                     Ok(())
                 }
