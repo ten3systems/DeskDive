@@ -66,6 +66,39 @@ pub struct PerceptionHandle {
     cancel: CancellationToken,
 }
 
+/// Recent gaze points (newest last), for "click this": by the time the words are
+/// recognised the eyes may have moved on, often to the HUD.
+static HISTORY: std::sync::Mutex<std::collections::VecDeque<GazeContext>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn remember(g: Option<&GazeContext>) {
+    let mut h = HISTORY.lock().unwrap();
+    match g {
+        Some(g) => h.push_back(g.clone()),
+        None => h.clear(),
+    }
+    while h.len() > 64
+        || h.front()
+            .is_some_and(|f| f.at.elapsed() > Duration::from_secs(6))
+    {
+        h.pop_front();
+    }
+}
+
+/// Where the person was most likely looking while saying a command that has just
+/// been recognised: the latest point at least 0.8 s old (speech plus recognition),
+/// else the latest point. None when nothing is under 4 s old.
+pub fn gaze_while_speaking() -> Option<GazeContext> {
+    let h = HISTORY.lock().unwrap();
+    let fresh = |g: &&GazeContext| g.at.elapsed() <= Duration::from_secs(4);
+    h.iter()
+        .rev()
+        .filter(fresh)
+        .find(|g| g.at.elapsed() >= Duration::from_millis(800))
+        .or_else(|| h.back().filter(fresh))
+        .cloned()
+}
+
 impl PerceptionHandle {
     pub fn subscribe(&self) -> broadcast::Receiver<PerceptionEvent> {
         self.events.subscribe()
@@ -174,6 +207,7 @@ impl Sinks {
     fn clear(&self) {
         self.gate.send_replace(GateState::Closed);
         self.gaze.send_replace(None);
+        remember(None);
         self.expression.send_replace(None);
     }
 }
@@ -390,13 +424,15 @@ async fn read_stream(
                 source,
                 ..
             } => {
-                gaze.send_replace(Some(GazeContext {
+                let g = GazeContext {
                     window: clean_window(window),
                     x: *x,
                     y: *y,
                     source: source.clone(),
                     at: Instant::now(),
-                }));
+                };
+                remember(Some(&g));
+                gaze.send_replace(Some(g));
             }
             // gaze_window only fires when the window changes; every fixation
             // refreshes the context so a long look at one window stays fresh.
@@ -410,6 +446,7 @@ async fn read_stream(
                         source,
                         at: Instant::now(),
                     });
+                    remember(g.as_ref());
                 });
             }
             PerceptionEvent::Expression {

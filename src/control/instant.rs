@@ -34,9 +34,8 @@ pub(super) fn parse(text: &str) -> Option<Update> {
 }
 
 /// "Click this" (or "click", "click here", "double click that", "right click it"):
-/// the click goes where the person is looking, with no model in between. `gaze`
-/// is the point as a fraction of the screen, if the eye tracker has a fresh one.
-pub(super) fn deictic_click(text: &str, gaze: Option<NormPoint>) -> Option<Update> {
+/// a click meant for wherever the person is looking. Returns the button and count.
+pub(super) fn deictic(text: &str) -> Option<(crate::desktop::MouseButton, u8)> {
     let phrase = text
         .to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -54,17 +53,11 @@ pub(super) fn deictic_click(text: &str, gaze: Option<NormPoint>) -> Option<Updat
             phrase.strip_prefix("click")?,
         )
     };
-    if !matches!(
+    matches!(
         rest.trim(),
         "" | "this" | "that" | "here" | "it" | "there" | "on this" | "on that" | "on it"
-    ) {
-        return None;
-    }
-    Some(Update::Ready(Action::Click {
-        target: Target::Point(gaze?),
-        button,
-        count,
-    }))
+    )
+    .then_some((button, count))
 }
 
 /// "Go to sleep", said on its own: close the microphone and stop watching.
@@ -414,22 +407,12 @@ mod deictic_tests {
     use super::*;
 
     #[test]
-    fn click_this_goes_to_the_gaze_and_nothing_else_matches() {
-        let g = Some(NormPoint { x: 0.1, y: 0.2 });
+    fn click_this_is_a_gaze_click_and_named_targets_are_not() {
         for said in ["click", "Click this.", "click on that", "click here"] {
-            assert!(
-                matches!(
-                    deictic_click(said, g),
-                    Some(Update::Ready(Action::Click { count: 1, .. }))
-                ),
-                "{said}"
-            );
+            assert_eq!(deictic(said).map(|(_, n)| n), Some(1), "{said}");
         }
-        assert!(matches!(
-            deictic_click("double click that", g),
-            Some(Update::Ready(Action::Click { count: 2, .. }))
-        ));
-        assert!(deictic_click("click the save button", g).is_none());
-        assert!(deictic_click("click this", None).is_none());
+        assert_eq!(deictic("double click that").map(|(_, n)| n), Some(2));
+        assert!(deictic("click the save button").is_none());
+        assert!(deictic("clicking").is_none());
     }
 }

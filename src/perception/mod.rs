@@ -16,7 +16,9 @@ mod events;
 mod gated_audio;
 
 pub use actions::{spawn_lock_pause, spawn_menu_actions};
-pub use client::{ExpressionContext, GazeContext, PerceptionClient, PerceptionHandle};
+pub use client::{
+    ExpressionContext, GazeContext, PerceptionClient, PerceptionHandle, gaze_while_speaking,
+};
 pub use events::{GateState, PerceptionEvent};
 pub use gated_audio::GatedAudio;
 

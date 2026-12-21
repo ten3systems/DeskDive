@@ -1405,6 +1405,7 @@ impl Owner {
                         )
                     })
                     .flatten();
+                let label = undo::label(&update);
                 let result = work.execute(update, instant, pin.as_ref()).await?;
                 // What "oops" would undo: only after an action that went through.
                 if acts
@@ -1417,7 +1418,11 @@ impl Owner {
                             })
                     )
                 {
-                    undo::record(inverse);
+                    undo::record(
+                        inverse,
+                        before.as_ref().and_then(|b| b.active_window.as_ref()),
+                        label,
+                    );
                 }
                 if instant {
                     work.last = None;

@@ -685,10 +685,28 @@ impl Owner {
             }
             return;
         }
-        let instant = if super::super::undo::is_undo(&text)
-            && let Some(inverse) = super::super::undo::take(super::super::undo::FRESH)
-        {
-            Some(inverse)
+        let gaze_click = if self.desktop.capabilities().capture {
+            self.gaze_click(&text)
+        } else {
+            None
+        };
+        if let Some(Err(message)) = gaze_click {
+            self.decline(reply, message);
+            return;
+        }
+        let undo = if super::super::undo::is_undo(&text) && self.desktop.capabilities().capture {
+            match self.undo_step().await {
+                Ok(update) => Some(update),
+                Err(message) => {
+                    self.decline(reply, message);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let instant = if undo.is_some() {
+            undo
         } else if origin == CommandOrigin::CommittedSpeech
             && let Some(literal) = dictation(&text)
         {
@@ -699,10 +717,20 @@ impl Owner {
                 .capture
                 .then(|| {
                     instant::parse(&text)
-                        .or_else(|| self.gaze_click(&text))
+                        .or_else(|| gaze_click.and_then(Result::ok))
                         .or_else(|| fast_path(&text))
                 })
                 .flatten()
+                // "Scroll down" scrolls what the person is looking at, else the middle.
+                .map(|update| match update {
+                    Update::Ready(Action::Scroll { target, delta }) => {
+                        Update::Ready(Action::Scroll {
+                            target: self.gaze_point(false).map(Target::Point).unwrap_or(target),
+                            delta,
+                        })
+                    }
+                    other => other,
+                })
         };
         let external_voice_grant = origin == CommandOrigin::CommittedSpeech
             && reply.is_some()
@@ -848,22 +876,90 @@ impl Owner {
         .await;
     }
 
-    /// "Click this" at the fresh gaze point, as a fraction of the last capture.
-    pub(super) fn gaze_click(&self, text: &str) -> Option<Update> {
+    /// "Click this": a click where the person looked while saying it, snapped to
+    /// the nearest clickable element. None: not a gaze click. Err: a gaze click
+    /// that can't run, with what to tell the person (it never falls to the planner,
+    /// which would guess).
+    pub(super) fn gaze_click(&self, text: &str) -> Option<Result<Update, String>> {
+        let (button, count) = instant::deictic(text)?;
+        Some(self.gaze_target(button, count))
+    }
+
+    /// A command understood but not done ("nothing to undo"): tell the person, and
+    /// answer the caller without an error, so the session carries on.
+    fn decline(&self, reply: Option<CommandReply>, message: String) {
+        // Text, not an error: an error ends a non-interactive session.
+        let _ = self.events.send(SessionEvent::Text(format!("{message}\n")));
+        match reply {
+            Some(CommandReply::Accepted(tx)) => {
+                let _ = tx.send(Ok(()));
+            }
+            Some(CommandReply::Terminal(tx)) => {
+                let _ = tx.send(Ok(CommandOutcome::Failed));
+            }
+            None => {}
+        }
+    }
+
+    /// The inverse of the last action, or what to tell the person instead.
+    async fn undo_step(&mut self) -> Result<Update, String> {
+        use super::super::undo;
+        if self.status.state != Ready {
+            return Err("Undo works once the current task is done. Say stop first.".into());
+        }
+        let Some((inverse, window)) = undo::take(undo::FRESH) else {
+            return Err(match undo::stuck(undo::FRESH) {
+                Some(what) => format!("I can't undo the last step ({what})."),
+                None => "Nothing to undo.".into(),
+            });
+        };
+        if let Some(window) = window {
+            let now = self
+                .desktop
+                .observe(self.config.capture.clone())
+                .await
+                .ok()
+                .and_then(|o| o.active_window)
+                .map(|w| w.id);
+            if now.as_deref() != Some(window.as_str()) {
+                return Err(
+                    "The window changed since then. Switch back to it and say undo.".into(),
+                );
+            }
+        }
+        Ok(inverse)
+    }
+
+    fn gaze_target(
+        &self,
+        button: crate::desktop::MouseButton,
+        count: u8,
+    ) -> Result<Update, String> {
+        Ok(Update::Ready(Action::Click {
+            target: Target::Point(self.gaze_point(true)?),
+            button,
+            count,
+        }))
+    }
+
+    /// Where the person looked while speaking, as a fraction of the screen;
+    /// with `snap`, moved onto the nearest clickable element (and refused on a
+    /// risky one).
+    fn gaze_point(&self, snap: bool) -> Result<NormPoint, String> {
+        const NO_GAZE: &str = "I can't tell where you're looking. Say what to click.";
         #[cfg(feature = "perception")]
         {
+            let gaze = crate::perception::gaze_while_speaking().ok_or(NO_GAZE)?;
             let bounds = self
                 .last
                 .as_ref()
                 .map(|o| o.bounds)
-                .or(*super::work::SEEN_BOUNDS.lock().unwrap())?;
-            let gaze = crate::perception::shared()?
-                .gaze()
-                .filter(|g| g.at.elapsed() <= Duration::from_secs(3))?;
-            // Only a phrase that is a gaze click pays for the snap lookup.
-            instant::deictic_click(text, Some(NormPoint { x: 0.5, y: 0.5 }))?;
+                .or(*super::work::SEEN_BOUNDS.lock().unwrap());
             #[cfg(target_os = "linux")]
-            let (gx, gy) = {
+            let bounds = bounds.or_else(super::native::screen_bounds);
+            let bounds = bounds.ok_or(NO_GAZE)?;
+            #[cfg(target_os = "linux")]
+            let (gx, gy) = if snap {
                 let title = gaze
                     .window
                     .as_ref()
@@ -872,23 +968,36 @@ impl Owner {
                 match super::native::snap(gaze.x, gaze.y, title) {
                     Some((sx, sy, what)) => {
                         tracing::info!("Gaze click snapped to {what}");
+                        // A risky control is never clicked on a look alone.
+                        if gate::destructive(&what) {
+                            let name = what.split_once(' ').map_or(&*what, |(_, n)| n).trim();
+                            return Err(format!(
+                                "That looks like \"{name}\". Say \"click {name}\" if you mean it."
+                            ));
+                        }
                         (sx, sy)
                     }
                     None => (gaze.x, gaze.y),
                 }
+            } else {
+                (gaze.x, gaze.y)
             };
             #[cfg(not(target_os = "linux"))]
-            let (gx, gy) = (gaze.x, gaze.y);
+            let (gx, gy) = {
+                let _ = snap;
+                (gaze.x, gaze.y)
+            };
             let nx = (gx - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
             let ny = (gy - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
-            let point = ((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny))
-                .then_some(NormPoint { x: nx, y: ny });
-            instant::deictic_click(text, point)
+            if !((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny)) {
+                return Err(NO_GAZE.into());
+            }
+            Ok(NormPoint { x: nx, y: ny })
         }
         #[cfg(not(feature = "perception"))]
         {
-            let _ = text;
-            None
+            let _ = snap;
+            Err(NO_GAZE.into())
         }
     }
 
@@ -1640,8 +1749,8 @@ impl Owner {
                     || self.job.is_some()
                     || (self.desktop.capabilities().capture
                         && (instant::parse(&text).is_some()
-                            || self.gaze_click(&text).is_some()
-                            || fast_path(&text).is_some()
+                            || instant::deictic(&text).is_some()
+                            || fast_path_phrase(&text)
                             || super::super::undo::is_undo(&text)))
                 {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
@@ -2288,6 +2397,19 @@ mod speech_onset {
         }
         assert_eq!(gate.floor, 360.0);
         assert!(gate.push(vec![1_100; 4_800]).is_some());
+    }
+}
+
+/// Whether `text` is shaped like a fast-path command (no lookups).
+fn fast_path_phrase(text: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::native::fast_phrase(text).is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        false
     }
 }
 

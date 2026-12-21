@@ -105,11 +105,28 @@ fn windows() -> Vec<(String, String)> {
         .collect()
 }
 
-/// "Open firefox", "switch to the terminal", "go to example.com": done directly,
-/// without the planner, when the name matches an open window, an installed app
-/// or a web address. Anything else (or anything longer) goes to the planner.
+/// The virtual screen as one rectangle (X11 root), for a gaze point before any capture.
 #[cfg(target_os = "linux")]
-pub(super) fn fast_path(text: &str) -> Option<(&'static str, String)> {
+pub(super) fn screen_bounds() -> Option<crate::desktop::Rect> {
+    let out = std::process::Command::new("xdotool")
+        .arg("getdisplaygeometry")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut it = text.split_whitespace().map(str::parse::<u32>);
+    Some(crate::desktop::Rect {
+        x: 0,
+        y: 0,
+        width: it.next()?.ok()?,
+        height: it.next()?.ok()?,
+    })
+}
+
+/// The verb and name of "open firefox", "switch to the terminal", "go to example.com".
+#[cfg(target_os = "linux")]
+pub(super) fn fast_phrase(text: &str) -> Option<(&'static str, String)> {
     let lower = text.trim().trim_end_matches(['.', '!']).to_lowercase();
     if lower.len() > 60
         || [" and ", " then ", ",", ";"]
@@ -138,39 +155,97 @@ pub(super) fn fast_path(text: &str) -> Option<(&'static str, String)> {
         .trim_end_matches(" window")
         .trim_end_matches(" app")
         .trim();
-    if name.is_empty() || name.split_whitespace().count() > 4 {
-        return None;
-    }
+    (!name.is_empty() && name.split_whitespace().count() <= 4).then(|| (verb, name.to_string()))
+}
+
+/// What a fast-path phrase does, given the open windows as (title, class) and
+/// whether an app of that name is installed. Launch verbs never act on a title
+/// word ("open files" must not focus a browser tab titled "files").
+#[cfg(target_os = "linux")]
+fn fast_resolve(
+    verb: &str,
+    name: &str,
+    open: &[(String, String)],
+    installed: impl Fn(&str) -> bool,
+) -> Option<(&'static str, String)> {
+    let host = name
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
     let looks_like_url = !name.contains(' ')
-        && name.contains('.')
-        && Url::parse(&format!(
-            "https://{}",
-            name.trim_start_matches("https://")
-                .trim_start_matches("http://")
-        ))
-        .is_ok_and(|u| u.host_str().is_some_and(|h| h.contains('.')));
+        && Url::parse(&format!("https://{host}"))
+            .is_ok_and(|u| u.host_str().is_some_and(|h| h.contains('.')));
     if looks_like_url && matches!(verb, "go to" | "open" | "open up" | "show" | "show me") {
         return Some(("open_url", name.to_string()));
     }
-    let open = windows();
-    let hit = open
+    let launch = matches!(verb, "open" | "open up" | "launch" | "start");
+    let by_class = open
         .iter()
-        .find(|(title, class)| title.to_lowercase() == name || class.split('.').any(|c| c == name))
-        .or_else(|| {
-            open.iter().find(|(title, _)| {
-                title
-                    .to_lowercase()
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|w| w == name)
-            })
-        });
-    if let Some((title, _)) = hit {
+        .find(|(title, class)| title.to_lowercase() == name || class.split('.').any(|c| c == name));
+    let by_title = || {
+        open.iter().find(|(title, _)| {
+            title
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == name)
+        })
+    };
+    if let Some((title, _)) = by_class.or_else(|| if launch { None } else { by_title() }) {
         return Some(("focus_window", title.clone()));
     }
-    if matches!(verb, "open" | "open up" | "launch" | "start") && desktop_id(name).is_some() {
-        return Some(("launch_app", name.to_string()));
+    (launch && installed(name)).then(|| ("launch_app", name.to_string()))
+}
+
+/// "Open firefox", "switch to the terminal", "go to example.com": done directly,
+/// without the planner, when the name matches an open window, an installed app
+/// or a web address. Anything else (or anything longer) goes to the planner.
+#[cfg(target_os = "linux")]
+pub(super) fn fast_path(text: &str) -> Option<(&'static str, String)> {
+    let (verb, name) = fast_phrase(text)?;
+    fast_resolve(verb, &name, &windows(), |n| desktop_id(n).is_some())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod fast_tests {
+    use super::*;
+
+    #[test]
+    fn plain_names_resolve_and_launch_verbs_ignore_title_words() {
+        let open = vec![
+            (
+                "Files - Mozilla Firefox".to_string(),
+                "navigator.firefox".to_string(),
+            ),
+            ("Terminal".to_string(), "kitty.kitty".to_string()),
+        ];
+        let run = |t: &str, installed: bool| {
+            let (v, n) = fast_phrase(t)?;
+            fast_resolve(v, &n, &open, |_| installed)
+        };
+        assert_eq!(
+            run("Open Firefox.", false),
+            Some(("focus_window", "Files - Mozilla Firefox".into()))
+        );
+        assert_eq!(
+            run("switch to the terminal", false),
+            Some(("focus_window", "Terminal".into()))
+        );
+        assert_eq!(
+            run("go to example.com", false),
+            Some(("open_url", "example.com".into()))
+        );
+        // A title word focuses only for switch/focus, never for open.
+        assert_eq!(
+            run("switch to files", false),
+            Some(("focus_window", "Files - Mozilla Firefox".into()))
+        );
+        assert_eq!(run("open files", false), None);
+        assert_eq!(
+            run("open files", true),
+            Some(("launch_app", "files".into()))
+        );
+        assert_eq!(run("open firefox and go to example.com", false), None);
+        assert_eq!(run("in firefox, go to example.com", false), None);
     }
-    None
 }
 
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {

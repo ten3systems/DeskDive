@@ -1,14 +1,30 @@
 //! "Oops": undo the last desktop action where there is a safe inverse.
 //! Scroll goes back, a window switch goes back to the window that was in front,
-//! typing and editing keys get Ctrl+Z, a page load gets Back. Launches and clicks
-//! have no safe inverse and clear the slot.
+//! typing, pasting and deleting get Ctrl+Z, but only in the same window and never
+//! in a terminal. Launches, clicks and page loads have no safe inverse.
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::{Action, Update};
 use crate::desktop::WindowInfo;
 
-static LAST: Mutex<Option<(Update, Instant)>> = Mutex::new(None);
+/// The inverse, when it was recorded, and the window it must run in (Ctrl+Z only).
+static LAST: Mutex<Option<(Update, Instant, Option<String>)>> = Mutex::new(None);
+/// The last action when it had no safe inverse, to say what can't be undone.
+static STUCK: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// A few words for an action, for "I can't undo …".
+pub(super) fn label(update: &Update) -> String {
+    match update {
+        Update::Ready(Action::Key { chord }) => chord.join("+"),
+        Update::Ready(Action::Click { .. }) => "the click".into(),
+        Update::Ready(Action::Text(_)) => "the typing there".into(),
+        Update::SemanticAction { intent, target, .. } => {
+            format!("{} {target}", intent.replace('_', " "))
+        }
+        _ => "that".into(),
+    }
+}
 
 /// Undo is offered this long after the action.
 pub(super) const FRESH: Duration = Duration::from_secs(120);
@@ -22,14 +38,12 @@ pub(super) fn inverse(update: &Update, before: Option<&WindowInfo>) -> Option<Up
             target: target.clone(),
             delta: -delta,
         })),
-        Update::Ready(Action::Text(_)) => Some(ctrl_z()),
+        Update::Ready(Action::Text(_)) => editor(before).then(ctrl_z),
         Update::Ready(Action::Key { chord }) => {
             let keys = chord.join("+").to_ascii_lowercase();
-            // Editing keys; never Enter, shortcuts or navigation.
-            matches!(
-                keys.as_str(),
-                "backspace" | "delete" | "ctrl+v" | "ctrl+x" | "tab"
-            )
+            // Editing keys; never Enter, Tab, shortcuts or navigation.
+            (matches!(keys.as_str(), "backspace" | "delete" | "ctrl+v" | "ctrl+x")
+                && editor(before))
             .then(ctrl_z)
         }
         Update::SemanticAction { intent, .. } => match intent.to_ascii_lowercase().as_str() {
@@ -46,14 +60,40 @@ pub(super) fn inverse(update: &Update, before: Option<&WindowInfo>) -> Option<Up
                     },
                     expected_effect: format!("{} is in front again", w.title),
                 }),
-            "open_url" => Some(Update::Ready(Action::Key {
-                chord: vec!["alt".into(), "Left".into()],
-            })),
-            "clipboard_paste" => Some(ctrl_z()),
+            "clipboard_paste" => editor(before).then(ctrl_z),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// Ctrl+Z is an undo only in a known window that is not a terminal (where it
+/// suspends the running program).
+fn editor(before: Option<&WindowInfo>) -> bool {
+    before.is_some_and(|w| {
+        let text = format!("{} {}", w.title, w.app.as_deref().unwrap_or("")).to_lowercase();
+        !w.id.is_empty()
+            && ![
+                "terminal",
+                "kitty",
+                "konsole",
+                "alacritty",
+                "xterm",
+                "tilix",
+                "foot",
+                "wezterm",
+                "ghostty",
+                "console",
+                "ssh",
+            ]
+            .iter()
+            .any(|t| text.contains(t))
+    })
+}
+
+/// Whether `inverse` must run in the same window as the action (Ctrl+Z).
+pub(super) fn needs_window(inverse: &Update) -> bool {
+    matches!(inverse, Update::Ready(Action::Key { chord }) if chord.join("+").eq_ignore_ascii_case("ctrl+z"))
 }
 
 fn ctrl_z() -> Update {
@@ -62,16 +102,32 @@ fn ctrl_z() -> Update {
     })
 }
 
-/// Record what undoes the action that just ran (or clear it if nothing does).
-pub(super) fn record(inverse: Option<Update>) {
-    *LAST.lock().unwrap() = inverse.map(|u| (u, Instant::now()));
+/// Record what undoes the action that just ran in `window` (or clear it if nothing does).
+pub(super) fn record(inverse: Option<Update>, window: Option<&WindowInfo>, label: String) {
+    *STUCK.lock().unwrap() = inverse.is_none().then(|| (label, Instant::now()));
+    *LAST.lock().unwrap() = inverse.map(|u| {
+        let window = needs_window(&u)
+            .then(|| window.map(|w| w.id.clone()))
+            .flatten();
+        (u, Instant::now(), window)
+    });
 }
 
-/// The pending undo, if fresh enough. Taking it clears it.
-pub(super) fn take(within: Duration) -> Option<Update> {
+/// The pending undo and the window it must run in, if fresh enough. Taking it clears it.
+/// What the last action was, when it could not be undone.
+pub(super) fn stuck(within: Duration) -> Option<String> {
+    STUCK
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(_, at)| at.elapsed() <= within)
+        .map(|(l, _)| l.clone())
+}
+
+pub(super) fn take(within: Duration) -> Option<(Update, Option<String>)> {
     let mut last = LAST.lock().unwrap();
     match last.take() {
-        Some((u, at)) if at.elapsed() <= within => Some(u),
+        Some((u, at, window)) if at.elapsed() <= within => Some((u, window)),
         _ => None,
     }
 }
@@ -81,7 +137,7 @@ pub fn pending_within(within: Duration) -> bool {
     LAST.lock()
         .unwrap()
         .as_ref()
-        .is_some_and(|(_, at)| at.elapsed() <= within)
+        .is_some_and(|(_, at, _)| at.elapsed() <= within)
 }
 
 /// "oops", "undo", "undo that", "take that back".
@@ -125,6 +181,33 @@ mod tests {
             chord: vec!["Enter".into()],
         });
         assert!(inverse(&enter, None).is_none());
+        let editor = WindowInfo {
+            id: "7".into(),
+            title: "notes.txt - Mousepad".into(),
+            app: None,
+            editable: None,
+            bounds: None,
+        };
+        let terminal = WindowInfo {
+            title: "Terminal".into(),
+            ..editor.clone()
+        };
+        let typed = Update::Ready(Action::Text("hi".into()));
+        assert!(inverse(&typed, Some(&editor)).is_some_and(|u| needs_window(&u)));
+        assert!(
+            inverse(&typed, Some(&terminal)).is_none(),
+            "never Ctrl+Z a terminal"
+        );
+        assert!(
+            inverse(&typed, None).is_none(),
+            "never Ctrl+Z an unknown window"
+        );
+        let open_url = Update::SemanticAction {
+            intent: "open_url".into(),
+            target: "example.com".into(),
+            expected_effect: String::new(),
+        };
+        assert!(inverse(&open_url, None).is_none());
         let launch = Update::SemanticAction {
             intent: "launch_app".into(),
             target: "firefox".into(),

@@ -431,7 +431,10 @@ impl Work {
             } else {
                 self.capture(self.capture_request.clone()).await?
             };
-            if !instant::is_browser(fresh.active_window.as_ref()) {
+            // Ctrl+Z from "oops" is checked against its own window before it runs.
+            if !super::undo::needs_window(&update)
+                && !instant::is_browser(fresh.active_window.as_ref())
+            {
                 return Ok(ResultMsg::Failed(
                     "Focused window is no longer a browser".into(),
                 ));
