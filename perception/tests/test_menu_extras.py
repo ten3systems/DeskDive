@@ -19,7 +19,9 @@ def menu(**kw):
 def pick(m, item, t):
     """Look at one petal until something happens; returns (events, time)."""
     r = next(p.rect for p in m.petals if p.item.id == item)
-    m.push(GazeSample(t, 4000, 300))  # look off it first
+    off = next((x, 60) for x in range(4700, 2000, -50) if not any(p.rect.contains(x, 60, 40) for p in m.petals))
+    for k in range(20):
+        m.push(GazeSample(t - 400 + 20 * k, *off))  # look off it first
     for k in range(120):
         got = [e for e in m.push(GazeSample(t + 20 * k + 20, r.x + r.w / 2, r.y + r.h / 2)) if e.type != "menu_hover"]
         if got:
@@ -50,6 +52,7 @@ def test_focus_switches_and_hints_are_saved(tmp_path):
     got, t = pick(m, "focus:wink", t)
     assert got[0].fields["petals"][0]["label"] == "Wink: off"
     _, t = pick(m, "back", t)
+    _, t = pick(m, "display", t)
     got, t = pick(m, "hints", t)
     assert got[0].fields["hint"] is None
     again = Settings(path=path)

@@ -35,6 +35,29 @@ DEFAULT_ITEMS = [
     {"id": "sleep", "label": "Sleep"},
 ]
 
+# Commands DeskDive runs without a model, so they are quick; `command` is what you would say.
+DEFAULT_QUICK = [
+    {"id": "show_me", "label": "Show me", "command": "show me"},
+    {"id": "next_tab", "label": "Next tab", "command": "next tab"},
+    {"id": "previous_tab", "label": "Previous tab", "command": "previous tab"},
+    {"id": "reload", "label": "Reload", "command": "reload"},
+    {"id": "back_page", "label": "Page back", "command": "back"},
+    {"id": "undo", "label": "Undo", "command": "undo"},
+]
+
+# DeskDive's execution modes, as its own panel names them.
+MODES = {"standard": "Standard", "step_confirm": "Confirm each step", "dry_run": "Dry run", "guide": "Guide (look only)"}
+
+
+# More words for a question that the eyes and head say isn't settled yet (confidence.py).
+MORE = {
+    "reading": "It scrolls when you finish a line low in the window. Look at the dot to stop it",
+    "timing": "No puts the old times back",
+    "mode:standard": "Risky steps still ask you first. No keeps the mode you're in",
+    "recalibrate": "You follow dots with your eyes. A click stops it and keeps the old calibration",
+    "mic": "Voice then comes only from that one. You can change it back here",
+}
+
 
 @dataclass
 class MenuItem:
@@ -62,6 +85,7 @@ class Settings:
     focus: list[str] = field(default_factory=lambda: ["wink", "click"])  # focus triggers switched on, see focus.py
     hints: bool = True  # say on screen what you can do, and what a gesture just did
     theme: str = "Night"  # menu colours, see overlay_draw.THEMES
+    cues: bool = False  # tell the planner how you sounded and looked while speaking
     path: Optional[Path] = None
 
     STEP_MS = 200
@@ -79,6 +103,7 @@ class Settings:
             self.focus = [f for f in TRIGGERS if f in saved["focus"]]
         self.hints = bool(saved.get("hints", True))
         self.theme = str(saved.get("theme", "Night"))
+        self.cues = bool(saved.get("cues", False))
         try:
             x, y = saved["dot"]
             self.dot = (int(x), int(y))
@@ -93,7 +118,7 @@ class Settings:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.write_text(json.dumps({"open_ms": self.open_ms, "pick_ms": self.pick_ms, "mic": self.mic, "dot": self.dot,
-                                                 "focus": self.focus, "hints": self.hints, "theme": self.theme}))
+                                                 "focus": self.focus, "hints": self.hints, "theme": self.theme, "cues": self.cues}))
             except OSError as e:
                 print(f"menu settings not saved: {e}")
 
@@ -112,6 +137,8 @@ class MenuConfig:
     label_gap: int = 80  # px between a label and any petal: tracker error (~12 mm) plus dwell padding
     petal_dwell_ms: int = Settings.pick_ms
     look_away_ms: int = 700
+    quick: list[MenuItem] = field(default_factory=lambda: [MenuItem(**i) for i in DEFAULT_QUICK])  # the Quick page
+    macros: Optional[Path] = Path.home() / ".config/deskdive/macros.json"  # step lists taught to DeskDive, also on Quick
     timeout_ms: int = 15000
 
     @classmethod
@@ -119,7 +146,16 @@ class MenuConfig:
         m = json.loads(path.read_text())
         items = [MenuItem(str(i["id"]), str(i.get("label", i["id"])), i.get("command")) for i in m.get("items", DEFAULT_ITEMS)]
         kw = {k: m[k] for k in ("radius", "petal", "spread_deg", "label_w", "label_h", "label_gap", "petal_dwell_ms", "look_away_ms", "timeout_ms") if k in m}
-        return cls(items=items, **kw)
+        quick = [MenuItem(str(i["id"]), str(i.get("label", i["id"])), i.get("command")) for i in m.get("quick", DEFAULT_QUICK)]
+        return cls(items=items, quick=quick, **kw)
+
+    def quick_items(self) -> list[MenuItem]:
+        """What you taught DeskDive first, then the fixed ones. Read each time, so a new list shows up at once."""
+        try:
+            taught = [n for n in json.loads(self.macros.read_text()) if isinstance(n, str) and n.strip()] if self.macros else []
+        except (OSError, ValueError, TypeError):
+            taught = []
+        return [*(MenuItem(f"macro:{n}", n.capitalize(), n) for n in sorted(taught)), *self.quick]
 
 
 def _fits(cx: float, cy: float, r: float, a: float, half: float, screen: tuple[int, int]) -> bool:
@@ -197,7 +233,9 @@ class MenuEvent:
 class RadialMenu:
     SETTINGS, TIMING, MIC, FOCUS, MORE, BACK = (MenuItem(i, l) for i, l in (
         ("settings", "Settings"), ("timing", "Timing"), ("mic", "Microphone"), ("focus", "Window focus"), ("more", "More"), ("back", "Back")))
-    HINTS = {"question": "Nod or shake your head, or look at a circle", "mic": "Look at a circle to pick. Flick up for more. Swipe left to close"}
+    QUICK, MODE, DISPLAY = MenuItem("quick", "Quick"), MenuItem("mode", "Mode"), MenuItem("display", "Display")
+    HINTS = {"question": "Nod or shake your head, or look at a circle", "mic": "Look at a circle to pick. Flick up for more. Swipe left to close",
+             "quick": "Look at a circle to run it. Flick up for more. Swipe left to close"}
     HINT = "Look at a circle to pick. Swipe left or look away to close"
     YES, NO = MenuItem("yes", "Yes (nod)"), MenuItem("no", "No (shake)")
     STEPS = {"open_slower": ("open_ms", 1), "open_faster": ("open_ms", -1), "pick_slower": ("pick_ms", 1), "pick_faster": ("pick_ms", -1)}
@@ -211,6 +249,9 @@ class RadialMenu:
         self._list_mics, self._on_mic = mics, on_mic
         self._mics: list[tuple[str, str]] = []
         self._first_mic = 0
+        self._quick: list[MenuItem] = []
+        self._first_quick = 0
+        self.mode = "standard"  # DeskDive's execution mode, as it last reported
         self.page = "main"
         self.petals: list[Petal] = []
         self._kept = (self.settings.open_ms, self.settings.pick_ms)  # times to go back to without a yes
@@ -236,13 +277,18 @@ class RadialMenu:
 
     def _items(self) -> list[MenuItem]:
         if self.page == "main":
-            reading = [] if self.reading is None else [MenuItem("reading", "Stop reading mode" if self.reading else "Reading mode")]
-            return [*self.cfg.items, *reading, self.SETTINGS]
+            return [*self.cfg.items, self.QUICK, self.SETTINGS]  # 7 at most: with 8 the circles land over 1000 px away
+        if self.page == "quick":
+            shown = self._quick[self._first_quick:self._first_quick + self.MICS_SHOWN]
+            return [*shown, *([self.MORE] if len(self._quick) > self.MICS_SHOWN else []), self.BACK]
+        if self.page == "mode":
+            return [*(MenuItem(f"mode:{m}", label + (" (on)" if m == self.mode else "")) for m, label in MODES.items()), self.BACK]
         if self.page == "settings":
-            return [self.TIMING, self.MIC, *([self.FOCUS] if self.triggers else []),
-                    MenuItem("hints", f"Hints: {'on' if self.settings.hints else 'off'}"),
+            return [self.MODE, self.TIMING, self.MIC, *([self.FOCUS] if self.triggers else []), self.DISPLAY, *([MenuItem("recalibrate", "Recalibrate eye tracker")] if self.can_recalibrate else []), self.BACK]
+        if self.page == "display":
+            return [MenuItem("hints", f"Hints: {'on' if self.settings.hints else 'off'}"),
                     MenuItem("theme", f"Theme: {self.settings.theme}"),
-                    *([MenuItem("recalibrate", "Recalibrate eye tracker")] if self.can_recalibrate else []), self.BACK]
+                    MenuItem("cues", f"Voice and face cues: {'on' if self.settings.cues else 'off'}"), self.BACK]
         if self.page == "focus":
             return [*(MenuItem(f"focus:{f}", f"{TRIGGERS[f]}: {'on' if f in self.settings.focus else 'off'}") for f in self.triggers), self.BACK]
         if self.page == "question":
@@ -269,6 +315,11 @@ class RadialMenu:
         """Whether a question's petals would land on `area`, where you'd pick one just by reading on."""
         return any(_gap(rect, area) < 40 for _, rect, _ in layout(self.cfg, self.anchor, self.screen, [self.YES, self.NO]))
 
+    @property
+    def question(self) -> Optional[tuple[str, str]]:
+        """(id, text) of the question on screen."""
+        return self._question[:2] if self.asking and self._question else None
+
     def move_to(self, anchor: Rect) -> None:
         """Fan out from `anchor` from now on. Only while closed."""
         self.anchor = anchor
@@ -282,14 +333,22 @@ class RadialMenu:
         return [MenuEvent("menu_answer", {"id": qid, "yes": yes, "by": by}), self.close("answered")]
 
     def scroll(self, direction: int, t_ms: int) -> list[MenuEvent]:
-        """Flick through a long microphone list; empty when there is nothing to scroll."""
-        if not self.is_open or self.page != "mic" or len(self._mics) <= self.MICS_SHOWN:
+        """Flick through a long list (microphones, quick commands); empty when there is nothing to scroll."""
+        rows = {"mic": self._mics, "quick": self._quick}.get(self.page, [])
+        if not self.is_open or len(rows) <= self.MICS_SHOWN:
             return []
-        first = min(max(self._first_mic + direction * self.MICS_SHOWN, 0), (len(self._mics) - 1) // self.MICS_SHOWN * self.MICS_SHOWN)
-        if first == self._first_mic:
+        at = self._first_mic if self.page == "mic" else self._first_quick
+        first = min(max(at + direction * self.MICS_SHOWN, 0), (len(rows) - 1) // self.MICS_SHOWN * self.MICS_SHOWN)
+        if first == at:
             return []
-        self._first_mic = first
-        return [self._show("mic", t_ms)]
+        self._scroll_to(first)
+        return [self._show(self.page, t_ms)]
+
+    def _scroll_to(self, first: int) -> None:
+        if self.page == "mic":
+            self._first_mic = first
+        else:
+            self._first_quick = first
 
     def _show(self, page: str, t_ms: int, picked: Optional[Petal] = None) -> MenuEvent:
         self.page = page
@@ -312,7 +371,7 @@ class RadialMenu:
         })
 
     def _hint(self) -> str:
-        if self.page == "mic" and len(self._mics) <= self.MICS_SHOWN:
+        if self.page in ("mic", "quick") and len(self._mics if self.page == "mic" else self._quick) <= self.MICS_SHOWN:
             return self.HINT
         return self.HINTS.get(self.page, self.HINT)
 
@@ -350,21 +409,33 @@ class RadialMenu:
             return self.answer(p.item is self.YES, "gaze")
         if self.page == "main" and p.item is self.SETTINGS:
             return [self._show("settings", t_ms, p)]
-        if self.page == "main":
+        if self.page == "main" and p.item is self.QUICK:
+            reading = [] if self.reading is None else [MenuItem("reading", "Stop reading mode" if self.reading else "Reading mode")]
+            self._quick, self._first_quick = [*reading, *self.cfg.quick_items()], 0
+            return [self._show("quick", t_ms, p)]
+        if i.startswith("mode:"):
+            if i == "mode:standard" and self.mode != "standard":  # the only pick that asks for less checking
+                return [self.ask("mode:standard", "Go back to Standard, where routine steps run by themselves?", lambda yes: None, t_ms, p)]
+            return [MenuEvent("menu_select", {"id": i, "label": p.item.label}), self.close("selected")]
+        if self.page == "main" or (self.page == "quick" and i not in ("more", "back")):
             fields = {"id": i, "label": p.item.label}
             if p.item.command:
                 fields["command"] = p.item.command
             return [MenuEvent("menu_select", fields), self.close("selected")]
+        if i == "cues":
+            self.settings.cues = not self.settings.cues
+            self.settings.save()
+            return [self._show("display", t_ms, p)]
         if i == "hints":
             self.settings.hints = not self.settings.hints
             self.settings.save()
-            return [self._show("settings", t_ms, p)]
+            return [self._show("display", t_ms, p)]
         if i == "theme":
             from .overlay_draw import THEMES
             names = list(THEMES)
             self.settings.theme = names[(names.index(self.settings.theme) + 1) % len(names) if self.settings.theme in names else 0]
             self.settings.save()
-            return [self._show("settings", t_ms, p)]
+            return [self._show("display", t_ms, p)]
         if i == "recalibrate":
             return [self.ask("recalibrate", "Recalibrate the eye tracker? It takes about a minute", lambda yes: None, t_ms, p)]
         if i.startswith("focus:"):
@@ -380,14 +451,15 @@ class RadialMenu:
             self.settings.step(*self.STEPS[i])
             return [self._show("timing", t_ms, p)]
         if i == "more":
-            self._first_mic = (self._first_mic + self.MICS_SHOWN) % (-(-len(self._mics) // self.MICS_SHOWN) * self.MICS_SHOWN)
-            return [self._show("mic", t_ms, p)]
+            rows, at = (self._mics, self._first_mic) if self.page == "mic" else (self._quick, self._first_quick)
+            self._scroll_to((at + self.MICS_SHOWN) % (-(-len(rows) // self.MICS_SHOWN) * self.MICS_SHOWN))
+            return [self._show(self.page, t_ms, p)]
         if i.startswith("mic:"):
             name = i[4:]
             label = next(text for n, text in self._mics if n == name)
             return [self.ask("mic", f"Use {label} as the microphone?", lambda yes: self._on_mic(name) if yes else None, t_ms, p)]
         ask = self._leave_timing(t_ms, p) if self.page == "timing" else None
-        return [ask or self._show("main" if self.page == "settings" else "settings", t_ms, p)]
+        return [ask or self._show("main" if self.page in ("settings", "quick") else "settings", t_ms, p)]
 
     def click(self, item_id: str, t_ms: int) -> list[MenuEvent]:
         """A mouse click on a petal picks it, for when the eyes can't."""

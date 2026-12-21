@@ -685,6 +685,26 @@ impl Owner {
             }
             return;
         }
+        // "Show me": rings on what can be clicked; a look at one clicks it.
+        #[cfg(all(feature = "perception", target_os = "linux"))]
+        if let Some(words) = instant::show_me(&text)
+            && self.desktop.capabilities().capture
+            && let Some(perception) = crate::perception::shared()
+        {
+            let found = super::native::clickable(&words);
+            if !found.is_empty() || words.is_empty() {
+                let message = if found.is_empty() {
+                    "I can't see anything to click in this window.".into()
+                } else {
+                    let n = found.len();
+                    perception.offer(found);
+                    format!("{n} to choose from. Look at one to click it.")
+                };
+                self.decline(reply, message);
+                return;
+            }
+            // Nothing by that name: an ordinary request ("show me my email").
+        }
         // Teaching, and replaying what was taught.
         if let Some(teach) = super::super::macros::teach(&text) {
             let message = match teach {
@@ -789,6 +809,19 @@ impl Owner {
                     other => other,
                 })
         };
+        // Say why and carry on: as an error it would end a typed session.
+        if self.config.execution_mode == ExecutionMode::Guide
+            && instant
+                .as_ref()
+                .is_some_and(|u| !matches!(u, Update::Ready(Action::Clear)))
+        {
+            self.decline(
+                reply,
+                "Guide mode only points things out. To let me click and type, open the menu: Settings, Mode, Standard."
+                    .into(),
+            );
+            return;
+        }
         let external_voice_grant = origin == CommandOrigin::CommittedSpeech
             && reply.is_some()
             && self.voice_grant.is_none()

@@ -71,6 +71,44 @@ pub struct PerceptionHandle {
 static HISTORY: std::sync::Mutex<std::collections::VecDeque<GazeContext>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
+/// The latest cues: when, which, and how unsure they sound (0 to 1).
+type Affect = (Instant, Vec<String>, f64);
+static AFFECT: std::sync::Mutex<Option<Affect>> = std::sync::Mutex::new(None);
+
+/// How the command just spoken sounded, for one request only.
+pub(super) fn take_affect() -> Option<(Vec<String>, f64)> {
+    let (at, cues, unsure) = AFFECT.lock().unwrap().take()?;
+    (at.elapsed() <= Duration::from_secs(5) && !cues.is_empty()).then_some((cues, unsure))
+}
+
+/// What "show me" last put rings on: a pick counts only for one of these, once.
+type Offer = (Instant, Vec<(String, [f64; 4])>);
+static OFFER: std::sync::Mutex<Option<Offer>> = std::sync::Mutex::new(None);
+/// The spot of a picked ring, for the "click" that follows it at once.
+static PICKED: std::sync::Mutex<Option<GazeContext>> = std::sync::Mutex::new(None);
+
+/// ddperc says ring `id` was picked: the next "click" goes to the place DeskDive
+/// itself put it, never to one the sidecar names. False if nothing like it was offered.
+pub(super) fn picked(id: usize) -> bool {
+    let Some((at, items)) = OFFER.lock().unwrap().take() else {
+        return false;
+    };
+    let Some((_, [x, y, w, h])) = items.get(id) else {
+        return false;
+    };
+    if at.elapsed() > Duration::from_secs(35) {
+        return false;
+    }
+    *PICKED.lock().unwrap() = Some(GazeContext {
+        window: None,
+        x: x + w / 2.0,
+        y: y + h / 2.0,
+        source: Some("pick".into()),
+        at: Instant::now(),
+    });
+    true
+}
+
 fn remember(g: Option<&GazeContext>) {
     let mut h = HISTORY.lock().unwrap();
     match g {
@@ -89,6 +127,11 @@ fn remember(g: Option<&GazeContext>) {
 /// been recognised: the latest point at least 0.8 s old (speech plus recognition),
 /// else the latest point. None when nothing is under 4 s old.
 pub fn gaze_while_speaking() -> Option<GazeContext> {
+    if let Some(pick) = PICKED.lock().unwrap().take()
+        && pick.at.elapsed() <= Duration::from_secs(2)
+    {
+        return Some(pick);
+    }
     let h = HISTORY.lock().unwrap();
     let fresh = |g: &&GazeContext| g.at.elapsed() <= Duration::from_secs(4);
     h.iter()
@@ -123,22 +166,34 @@ impl PerceptionHandle {
     }
     /// Put ddperc to sleep ("go to sleep" was said); returns once it is.
     pub async fn go_to_sleep(&self) -> Result<(), String> {
+        self.tell_until(serde_json::json!({"type": "sleep"}), |v| {
+            v["type"] == "sleep" && v["asleep"] == true
+        })
+        .await
+    }
+    /// Send ddperc a message; returns once it says it took effect, with a `reply` event.
+    pub async fn tell(&self, msg: serde_json::Value, reply: &str) -> Result<(), String> {
+        self.tell_until(msg, |v| v["type"] == reply).await
+    }
+    async fn tell_until(
+        &self,
+        msg: serde_json::Value,
+        done: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<(), String> {
         let ask = async {
             let mut stream = UnixStream::connect(&self.path)
                 .await
                 .map_err(|e| e.to_string())?;
             verify_peer(&self.path, &stream)?;
             stream
-                .write_all(b"{\"type\":\"sleep\"}\n")
+                .write_all(format!("{msg}\n").as_bytes())
                 .await
                 .map_err(|e| e.to_string())?;
             // Hold the connection until it took effect: ddperc reads a client
             // only after greeting it.
             let mut lines = BufReader::new(stream.take(MAX_LINE as u64 * 16)).lines();
             while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-                if let Some(PerceptionEvent::Sleep { asleep: true, .. }) =
-                    PerceptionEvent::parse(&line)
-                {
+                if serde_json::from_str(&line).is_ok_and(|v| done(&v)) {
                     return Ok(());
                 }
             }
@@ -147,6 +202,22 @@ impl PerceptionHandle {
         tokio::time::timeout(Duration::from_secs(3), ask)
             .await
             .unwrap_or_else(|_| Err("ddperc did not answer".into()))
+    }
+    /// Put rings on these (name, [x, y, w, h]); a look at one comes back as a `target_pick`.
+    pub fn offer(&self, items: Vec<(String, [f64; 4])>) {
+        let targets: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(id, (name, rect))| serde_json::json!({"id": id, "name": name, "rect": rect}))
+            .collect();
+        *OFFER.lock().unwrap() = Some((Instant::now(), items));
+        let h = self.clone();
+        tokio::spawn(async move {
+            let msg = serde_json::json!({"type": "targets", "targets": targets});
+            if let Err(e) = h.tell(msg, "targets_open").await {
+                tracing::warn!("Perception did not show the targets: {e}");
+            }
+        });
     }
     pub fn connected(&self) -> watch::Receiver<bool> {
         self.connected.clone()
@@ -464,6 +535,13 @@ async fn read_stream(
                     since: Instant::now(),
                 }));
             }
+            PerceptionEvent::Affect { cues, unsure, .. } => {
+                *AFFECT.lock().unwrap() = Some((
+                    Instant::now(),
+                    cues.iter().take(6).map(|c| clean_text(c, 24)).collect(),
+                    unsure.clamp(0.0, 1.0),
+                ));
+            }
             // A speaker monitor is not a microphone: it would feed the PC's own sound in as speech.
             PerceptionEvent::Mic {
                 source: Some(s), ..
@@ -689,5 +767,29 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(1500));
         drop(conn);
         h.stop();
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_pick_counts_once_and_only_for_something_offered() {
+        let offer = || {
+            *OFFER.lock().unwrap() = Some((
+                Instant::now(),
+                vec![("save".into(), [100.0, 200.0, 80.0, 30.0])],
+            ));
+        };
+        assert!(!picked(0), "nothing offered");
+        offer();
+        assert!(!picked(3), "not one of them");
+        assert!(!picked(0), "a wrong pick uses the offer up");
+        offer();
+        assert!(picked(0));
+        let g = gaze_while_speaking().unwrap();
+        assert_eq!((g.x, g.y), (140.0, 215.0));
+        assert!(PICKED.lock().unwrap().is_none(), "used once");
     }
 }

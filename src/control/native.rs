@@ -68,9 +68,37 @@ pub(super) fn named(name: &str) -> Option<(f64, f64, String)> {
     run_snap(&["--name".into(), name.into()], 800)
 }
 
-/// Run perception/scripts/snap.py with `args`, killed after `cap_ms`.
+/// What can be clicked in the focused window (names containing `words`, or everything),
+/// as (name, [x, y, w, h]) in screen pixels.
+#[cfg(all(target_os = "linux", feature = "perception"))]
+pub(super) fn clickable(words: &str) -> Vec<(String, [f64; 4])> {
+    #[derive(serde::Deserialize)]
+    struct Item {
+        name: String,
+        rect: [f64; 4],
+    }
+    let args = ["--list".to_string(), words.to_string()];
+    let items: Option<Vec<Item>> =
+        snap_output(&args, 1800).and_then(|out| serde_json::from_str(&out).ok());
+    items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| (i.name, i.rect))
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn run_snap(args: &[String], cap_ms: u64) -> Option<(f64, f64, String)> {
+    let text = snap_output(args, cap_ms)?;
+    let mut parts = text.trim().splitn(3, ' ');
+    let sx = parts.next()?.parse().ok()?;
+    let sy = parts.next()?.parse().ok()?;
+    Some((sx, sy, parts.next().unwrap_or("").to_string()))
+}
+
+/// Run perception/scripts/snap.py with `args`, killed after `cap_ms`.
+#[cfg(target_os = "linux")]
+fn snap_output(args: &[String], cap_ms: u64) -> Option<String> {
     const SCRIPT: &str = include_str!("../../perception/scripts/snap.py");
     let mut child = std::process::Command::new("/usr/bin/python3")
         .args(["-I", "-c", SCRIPT])
@@ -90,11 +118,7 @@ fn run_snap(args: &[String], cap_ms: u64) -> Option<(f64, f64, String)> {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let out = child.wait_with_output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut parts = text.trim().splitn(3, ' ');
-    let sx = parts.next()?.parse().ok()?;
-    let sy = parts.next()?.parse().ok()?;
-    Some((sx, sy, parts.next().unwrap_or("").to_string()))
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Open windows as (title, class) from `wmctrl -lx`.

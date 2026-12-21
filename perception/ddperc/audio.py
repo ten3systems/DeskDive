@@ -88,6 +88,10 @@ class Mic:
             self._utt = list(self._ring)  # pre-roll
             self._ring.clear()
 
+    def heard(self) -> bytes:
+        """The utterance so far, for measuring how it sounds; it stays in this process."""
+        return b"".join(self._utt or [])
+
     def discard_utterance(self) -> None:
         """Drop held audio without writing or releasing it."""
         self._utt = None

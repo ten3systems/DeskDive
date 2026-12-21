@@ -86,6 +86,37 @@ pub(super) fn named_click(text: &str) -> Option<String> {
     (!name.is_empty() && name.split_whitespace().count() <= 3).then(|| name.to_string())
 }
 
+/// "Show me", "show me the save button", "what can I click": rings on what can be
+/// clicked, for the eyes to pick. The words to look for, empty for everything.
+/// None for anything longer ("show me how to …"), which is the planner's.
+#[cfg(feature = "perception")]
+pub(super) fn show_me(text: &str) -> Option<String> {
+    let phrase = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if matches!(
+        phrase.as_str(),
+        "show me" | "what can i click" | "show me what i can click"
+    ) {
+        return Some(String::new());
+    }
+    let rest = phrase.strip_prefix("show me ")?;
+    let rest = rest.strip_prefix("the ").unwrap_or(rest);
+    let name = [
+        "buttons", "button", "menu", "tab", "tabs", "link", "links", "icon",
+    ]
+    .iter()
+    .find_map(|k| rest.strip_suffix(&format!(" {k}")))
+    .unwrap_or(rest)
+    .trim();
+    let first = name.split_whitespace().next()?;
+    (name.split_whitespace().count() <= 3 && !matches!(first, "how" | "where" | "what" | "why"))
+        .then(|| name.to_string())
+}
+
 /// "Go to sleep", said on its own: close the microphone and stop watching.
 #[cfg(feature = "perception")]
 pub(super) fn is_sleep(text: &str) -> bool {
@@ -431,6 +462,23 @@ mod tests {
 #[cfg(test)]
 mod deictic_tests {
     use super::*;
+
+    #[cfg(feature = "perception")]
+    #[test]
+    fn show_me_asks_for_rings() {
+        for (said, words) in [
+            ("Show me.", Some("")),
+            ("What can I click?", Some("")),
+            ("show me the save button", Some("save")),
+            ("Show me search", Some("search")),
+            ("show me how to change the font", None),
+            ("show me where the settings are", None),
+            ("show me my email from last week please", None),
+            ("showing me", None),
+        ] {
+            assert_eq!(show_me(said).as_deref(), words, "{said}");
+        }
+    }
 
     #[test]
     fn click_this_is_a_gaze_click_and_named_targets_are_not() {

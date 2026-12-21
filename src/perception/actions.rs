@@ -22,7 +22,8 @@ use tokio::sync::broadcast::{
 
 use super::{PerceptionEvent, PerceptionHandle};
 use crate::control::{
-    Action, CommandOrigin, ControlError, ControlHandle, Envelope, ResultMsg, SessionState, Update,
+    Action, CommandOrigin, ControlError, ControlHandle, Envelope, ExecutionMode, ResultMsg,
+    SessionState, Update,
 };
 use crate::desktop::{CaptureRequest, NormPoint, Observation};
 use crate::models::Target;
@@ -44,6 +45,7 @@ pub(super) enum MenuAction {
     Stop,
     Scroll(i32),
     Workspace(i32),
+    Mode(ExecutionMode),
     Command(String),
     /// Handled by ddperc, or unknown: nothing to do here.
     None,
@@ -61,6 +63,10 @@ pub(super) fn action_for(id: &str, command: Option<&str>) -> MenuAction {
         "scroll_down" => MenuAction::Scroll(-SCROLL_TICKS),
         "workspace_next" => MenuAction::Workspace(1),
         "workspace_prev" => MenuAction::Workspace(-1),
+        "mode:standard" => MenuAction::Mode(ExecutionMode::Standard),
+        "mode:step_confirm" => MenuAction::Mode(ExecutionMode::StepConfirm),
+        "mode:dry_run" => MenuAction::Mode(ExecutionMode::DryRun),
+        "mode:guide" => MenuAction::Mode(ExecutionMode::Guide),
         _ => MenuAction::None,
     }
 }
@@ -320,6 +326,19 @@ async fn screen_unlocked() -> bool {
     false
 }
 
+/// Keep ddperc's Mode page right: tell it the mode each time it connects.
+pub fn spawn_mode_reports(perception: &PerceptionHandle, mode: ExecutionMode) {
+    let mut connected = perception.connected();
+    super::mode_is(mode);
+    tokio::spawn(async move {
+        while connected.changed().await.is_ok() {
+            if *connected.borrow_and_update() {
+                super::send_mode();
+            }
+        }
+    });
+}
+
 /// Run until the perception client stops.
 pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) {
     tokio::spawn(async move {
@@ -391,6 +410,9 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                 {
                     ("shake:undo".into(), MenuAction::Command("undo".into()))
                 }
+                PerceptionEvent::TargetPick { id, .. } if super::client::picked(id) => {
+                    ("show_me:pick".into(), MenuAction::Command("click".into()))
+                }
                 _ => continue,
             };
             tracing::info!(
@@ -435,6 +457,8 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
                     }
                     Ok(())
                 }
+                // ddperc asks first before Standard, the only one with fewer checks.
+                MenuAction::Mode(mode) => control.set_execution_mode(mode).await,
                 MenuAction::Command(text) => {
                     control.command_as(CommandOrigin::Perception, text).await
                 }
@@ -493,6 +517,11 @@ mod tests {
         assert_eq!(action_for("pause_resume", None), MenuAction::PauseResume);
         assert_eq!(action_for("stop", None), MenuAction::Stop);
         assert_eq!(action_for("dictate", None), MenuAction::None);
+        assert_eq!(
+            action_for("mode:guide", None),
+            MenuAction::Mode(ExecutionMode::Guide)
+        );
+        assert_eq!(action_for("mode:off", None), MenuAction::None);
         assert_eq!(
             action_for("x", Some("  open the terminal ")),
             MenuAction::Command("open the terminal".into())

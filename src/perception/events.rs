@@ -144,6 +144,19 @@ pub enum PerceptionEvent {
         #[serde(default)]
         by: String,
     },
+    /// How the last words sounded and what the face did, against your usual. Sent only
+    /// when you switched cues on. Context for the planner; nothing acts on it.
+    Affect {
+        t: i64,
+        cues: Vec<String>,
+        #[serde(default)]
+        unsure: f64,
+    },
+    /// You looked long enough at one of the rings DeskDive offered ("show me").
+    TargetPick {
+        t: i64,
+        id: usize,
+    },
     /// ddperc went to sleep or woke. While `locked`, the screen is locked and
     /// nothing wakes it.
     Sleep {
@@ -202,6 +215,10 @@ mod tests {
             Some(PerceptionEvent::Other)
         );
         assert_eq!(PerceptionEvent::parse("not json"), None);
+        assert_eq!(
+            PerceptionEvent::parse(r#"{"t":1,"type":"target_pick","id":4,"name":"save"}"#),
+            Some(PerceptionEvent::TargetPick { t: 1, id: 4 })
+        );
         let gs = PerceptionEvent::parse(
             r#"{"t":8,"type":"gesture","gesture":"swipe_left","intent":"workspace_prev","dist":0.3}"#,
         );

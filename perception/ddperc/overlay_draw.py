@@ -40,6 +40,8 @@ class OverlayState:
     hint: Optional[str] = None  # what you can do on the open page
     hints: bool = True
     note: Optional[str] = None  # what a gesture or focus trigger just did; the overlay clears it
+    targets: list[dict] = field(default_factory=list)  # "show me" rings: {id,name,rect}
+    target_on: Optional[tuple[int, float]] = None  # the one being looked at, and how far along
     glow: Optional["Glow"] = None  # soft gaze spot, only while the menu is open
     flash: Optional[str] = None  # label of the petal just selected
     drag: Optional[tuple[float, float]] = None  # pointer offset inside the dot while it is being dragged
@@ -103,6 +105,8 @@ class OverlayState:
             if self.glow is None:
                 self.glow = Glow()
             self.flash = None
+        elif t == "menu_more":  # a question you seem unsure about gets another line
+            self.hint = ev.get("text")
         elif t == "menu_hover":
             for p in self.petals:
                 if p["id"] == ev.get("id"):
@@ -111,6 +115,12 @@ class OverlayState:
             self.flash = ev.get("label")
         elif t == "menu_close":
             self.petals, self.title, self.hint, self.glow, self.dwell = [], None, None, None, 0.0
+        elif t == "targets_open":
+            self.targets, self.target_on = ev.get("targets", []), None
+        elif t == "targets_hover":
+            self.target_on = None if ev.get("id") is None else (ev["id"], float(ev.get("p", 0)))
+        elif t == "targets_close":
+            self.targets, self.target_on = [], None
         elif t in NOTES and self.hints and NOTES[t](ev):
             self.note = NOTES[t](ev)
         elif t == "gaze":
@@ -198,6 +208,8 @@ NOTES = {
     "gesture": lambda e: f"{e.get('gesture', '').replace('_', ' ').capitalize()}: {INTENTS[e['intent']]}" if e.get("intent") in INTENTS else None,
     "focus_window": lambda e: f"{TRIGGER_NAMES.get(e.get('by'), 'Focus')}: focus {_short(e.get('title') or e.get('app') or 'window')}",
     "sleep": lambda e: ("Asleep. Look here to wake me" if e.get("by") != "away" else None) if e.get("asleep") else "Awake",
+    "mode": lambda e: {"step_confirm": "Every step asks first", "dry_run": "Dry run: shows steps, does nothing", "guide": "Guide: points things out, never clicks",
+                       "standard": "Standard mode"}.get(e.get("mode")),
     "reading": lambda e: "Reading mode on. Look at the dot to stop it" if e.get("on") else "Reading mode off",
 }
 
@@ -258,6 +270,19 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.arc(g.x, g.y, g.RADIUS, 0, 2 * math.pi)
         ctx.fill()
 
+    for tg in st.targets:
+        x, y, w, h = tg["rect"]
+        on = st.target_on is not None and st.target_on[0] == tg["id"]
+        for rgb, width in ((th["bg"], 7 if on else 4), (th["pick"] if on else th["glow"], 4 if on else 2)):  # dark under bright: visible on any window
+            _rounded(ctx, x - 4, y - 4, w + 8, h + 8, 8)
+            ctx.set_source_rgba(*rgb, 0.95 if on else 0.7)
+            ctx.set_line_width(width)
+            ctx.stroke()
+        if on and st.target_on[1] > 0:
+            ctx.set_source_rgba(*th["pick"], 0.95)
+            ctx.rectangle(x - 4, y + h + 8, (w + 8) * min(1.0, st.target_on[1]), 7)
+            ctx.fill()
+
     for p in st.petals:
         # the petal is the only part that picks; its label sits apart so reading it picks nothing
         x, y, w, h = p["rect"]
@@ -316,6 +341,8 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
     looking = next((ITEM_HELP[p["id"]] for p in st.petals if p.get("p", 0) > 0 and p.get("id") in ITEM_HELP), None)
     if st.petals and (looking or st.hint):
         _text_box(ctx, looking or st.hint, hint_place(st), st.screen, th)
+    elif st.targets and st.sprite and st.hints:
+        _text_box(ctx, "Look at a ring to click it. Look away or swipe left to cancel", note_place(st), st.screen, th)
     elif st.sprite and not st.petals and (st.note or (st.hints and 0.15 < st.dwell < 1.0)):
         _text_box(ctx, st.note or ("Keep looking to wake me" if st.asleep else "Keep looking to open the menu"), note_place(st), st.screen, th)
 

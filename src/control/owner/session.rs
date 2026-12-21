@@ -149,6 +149,8 @@ impl Owner {
     ) -> Result<(), ControlError> {
         let stricter = mode.is_stricter_than(self.config.execution_mode);
         self.config.execution_mode = mode;
+        #[cfg(feature = "perception")]
+        crate::perception::mode_is(mode);
         if stricter && matches!(self.status.state, Running | Reviewing) {
             self.interrupt(Paused).await
         } else {

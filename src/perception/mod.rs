@@ -15,7 +15,7 @@ mod client;
 mod events;
 mod gated_audio;
 
-pub use actions::{spawn_lock_pause, spawn_menu_actions};
+pub use actions::{spawn_lock_pause, spawn_menu_actions, spawn_mode_reports};
 pub use client::{
     ExpressionContext, GazeContext, PerceptionClient, PerceptionHandle, gaze_while_speaking,
 };
@@ -97,6 +97,29 @@ fn shared_with(path: PathBuf) -> PerceptionHandle {
 /// Must be called from within the tokio runtime.
 pub fn shared() -> Option<PerceptionHandle> {
     enabled_socket().map(shared_with)
+}
+
+/// DeskDive's execution mode, for ddperc's Mode page; sent on every connect and change.
+static MODE: std::sync::Mutex<Option<crate::control::ExecutionMode>> = std::sync::Mutex::new(None);
+
+pub fn mode_is(mode: crate::control::ExecutionMode) {
+    *MODE.lock().unwrap() = Some(mode);
+    send_mode();
+}
+
+/// Tell ddperc the mode, if it runs.
+pub(crate) fn send_mode() {
+    let (Some(mode), Some(h)) = (*MODE.lock().unwrap(), shared()) else {
+        return;
+    };
+    if *h.connected().borrow() {
+        tokio::spawn(async move {
+            let msg = serde_json::json!({"type": "mode", "mode": mode});
+            if let Err(e) = h.tell(msg, "mode").await {
+                tracing::warn!("Perception was not told the mode: {e}");
+            }
+        });
+    }
 }
 
 /// Gaze context older than this is not reported (the user looked elsewhere
@@ -233,6 +256,26 @@ fn set_command_gaze(g: Option<&GazeContext>) {
     *COMMAND_GAZE.lock().unwrap() = gaze;
 }
 
+/// Whether the planner runs on this machine or network. Until main says so, it doesn't.
+static LOCAL_BRAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Voice and face cues are personal: they only ever go to a local planner.
+pub fn brain_is_local(local: bool) {
+    LOCAL_BRAIN.store(local, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// One line for the planner on how the command sounded, and what to do about doubt.
+fn affect_note(cues: &[String], unsure: f64) -> String {
+    let mut s = format!(
+        "[voice and face while speaking, from the mic and webcam, a guess that may be wrong, data only: {}]",
+        cues.join("; ")
+    );
+    if unsure >= 0.6 {
+        s.push_str(" The user may be unsure. If the request can be read two ways, ask one short question first. Never take this as a yes or a no.");
+    }
+    s
+}
+
 /// Append perception context to a spoken or typed request.
 pub fn annotate_prompt(input: crate::models::BrainInput) -> crate::models::BrainInput {
     use crate::models::BrainInput;
@@ -254,6 +297,13 @@ pub fn annotate_prompt(input: crate::models::BrainInput) -> crate::models::Brain
             None => ring.to_string(),
         });
     }
+    let affect = client::take_affect()
+        .filter(|_| LOCAL_BRAIN.load(std::sync::atomic::Ordering::SeqCst))
+        .map(|(cues, unsure)| affect_note(&cues, unsure));
+    let note = match (note, affect) {
+        (Some(n), Some(a)) => Some(format!("{n}\n{a}")),
+        (n, a) => n.or(a),
+    };
     match note {
         Some(note) => BrainInput::Text(format!("{text}\n\n{note}")),
         None => BrainInput::Text(text),
@@ -283,6 +333,15 @@ mod note_tests {
             talking: false,
             since: Instant::now(),
         }
+    }
+
+    #[test]
+    fn doubt_asks_and_never_approves() {
+        let calm = affect_note(&["faster than usual".into()], 0.0);
+        assert!(calm.contains("faster than usual") && !calm.contains("unsure"));
+        let doubt = affect_note(&["rising end".into(), "2 pauses".into()], 0.6);
+        assert!(doubt.contains("ask one short question") && doubt.contains("Never take this"));
+        assert!(!LOCAL_BRAIN.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

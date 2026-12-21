@@ -209,6 +209,11 @@ fn bind_runtime(
     ledger: Arc<JsonlLedger>,
 ) -> Result<(ModelBundle, ControlRuntime), ModelError> {
     let plan = RoutePlan::resolve(app, &Catalog::builtin())?;
+    #[cfg(feature = "perception")]
+    deskdive::perception::brain_is_local(matches!(
+        &plan.brain,
+        BrainPlan::Remote(route) if route.disclosure == deskdive::models::DisclosureTier::Local
+    ));
     let meter = SessionMeter::new(app.control.max_session_micro_usd);
     let models = plan.bind(app, store, Some(meter.clone()))?;
     let (provider, model, tariff) = match &plan.brain {
@@ -322,6 +327,7 @@ async fn launch(
     #[cfg(feature = "perception")]
     if let Some(perception) = deskdive::perception::shared() {
         deskdive::perception::spawn_lock_pause(&perception, control.clone());
+        deskdive::perception::spawn_mode_reports(&perception, app.control.execution_mode);
         deskdive::perception::spawn_menu_actions(perception, control.clone());
     }
     // Standalone sessions use the same panel dispatcher and guarded mode

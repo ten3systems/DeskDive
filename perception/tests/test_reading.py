@@ -80,9 +80,12 @@ def test_started_from_the_menu_it_takes_the_next_window_you_read_in():
 
 def test_menu_has_the_switch_only_when_available_and_the_offer_goes_away():
     m = RadialMenu(MenuConfig(), Rect(4928, 1208, 240, 240), (5120, 1440))
-    assert "reading" not in [p["id"] for p in m.open(0).fields["petals"]]
+    def quick():
+        m.open(0)
+        return {p["id"]: p["label"] for p in m.click("quick", 0)[0].fields["petals"]}
+    assert "reading" not in quick()
     m.reading = True
-    assert {"id": "reading", "label": "Stop reading mode"}.items() <= next(p for p in m.open(0).fields["petals"] if p["id"] == "reading").items()
+    assert quick()["reading"] == "Stop reading mode"
     m.close("x")
     m.ask("reading", "Scroll for you while you read?", lambda yes: None, 1000, timeout_ms=8000)
     assert m.push(GazeSample(8900, 1000, 500)) == []

@@ -2,6 +2,7 @@
 """Snap a gaze point to the nearest clickable thing, via the accessibility tree (AT-SPI).
 
     snap.py X Y [RADIUS] [WINDOW_TITLE] [PID]  ->  prints "X Y role name" or nothing
+    snap.py --list [WORDS]  ->  JSON: what can be clicked in the focused window (names containing WORDS)
     snap.py --name NAME  ->  the clickable element called NAME in the focused window
 
 PID (the window's _NET_WM_PID) picks the application without asking each one
@@ -13,8 +14,10 @@ application window under the point (matched by title when given), and only at
 elements that are showing, have a size, and can be pressed or focused. System
 python: needs gi + Atspi (python3-gi, gir1.2-atspi-2.0).
 """
+import json
 import subprocess
 import sys
+import time
 
 import gi
 
@@ -72,9 +75,8 @@ def clean(name):
     return " ".join((name or "").replace("_", "").replace("…", "").replace("...", "").lower().split())
 
 
-def by_name(wanted):
-    """Centre of the showing, clickable element named `wanted` in the focused window's
-    application: an exact name beats a prefix, a smaller box beats a bigger one."""
+def focused():
+    """(accessible, role) of everything showing in the focused window, biggest branches included."""
     try:
         pid = int(subprocess.run(["xdotool", "getactivewindow", "getwindowpid"],
                                  capture_output=True, text=True, timeout=1).stdout.strip())
@@ -97,7 +99,7 @@ def by_name(wanted):
         except Exception:
             return False
     roots = sorted((r for r in roots if r is not None), key=lambda r: not active(r))[:1]
-    best, seen, stack = None, 0, roots
+    seen, stack = 0, roots
     while stack and seen < MAX_NODES:
         acc = stack.pop()
         seen += 1
@@ -106,25 +108,55 @@ def by_name(wanted):
             role = acc.get_role_name()
         except Exception:
             continue
-        if role in CLICKABLE and showing(acc):
-            name = clean(acc.get_name())
-            r = rect(acc)
-            if name and r and r[2] > 0 and r[3] > 0 and (name == wanted or name.startswith(wanted + " ")):
-                key = (name != wanted, r[2] * r[3])
-                if best is None or key < best[0]:
-                    best = (key, r, role, name)
-        if not showing(acc) and role not in ("frame", "window", "application"):
+        visible = showing(acc)
+        if visible and role in CLICKABLE:
+            yield acc, role
+        if not visible and role not in ("frame", "window", "application"):
             continue
         for i in range(min(n, 500)):
             c = acc.get_child_at_index(i)
             if c is not None:
                 stack.append(c)
+
+
+def by_name(wanted):
+    """Centre of the showing, clickable element named `wanted` in the focused window's
+    application: an exact name beats a prefix, a smaller box beats a bigger one."""
+    best = None
+    for acc, role in focused():
+        name = clean(acc.get_name())
+        r = rect(acc)
+        if name and r and r[2] > 0 and r[3] > 0 and (name == wanted or name.startswith(wanted + " ")):
+            key = (name != wanted, r[2] * r[3])
+            if best is None or key < best[0]:
+                best = (key, r, role, name)
     if best:
         _, r, role, name = best
         print(f"{round(r[0] + r[2] / 2)} {round(r[1] + r[3] / 2)} {role} {name[:60]}")
 
 
+def listing(words):
+    """What can be clicked in the focused window, top to bottom. Prints what it has after
+    1.1 s: a web page can hold thousands of elements."""
+    end, out, seen = time.monotonic() + 1.1, [], set()
+    for acc, role in focused():
+        if time.monotonic() > end or len(out) >= 60:
+            break
+        if role in ("heading", "text", "table cell"):  # not things you press
+            continue
+        name, r = clean(acc.get_name()), rect(acc)
+        if not r or r[2] < 6 or r[3] < 6 or r[2] * r[3] > 400 * 400 or r in seen:
+            continue
+        if (words in name) if words else (name or role == "entry"):
+            seen.add(r)
+            out.append({"name": name[:60] or role, "rect": r})
+    out.sort(key=lambda o: (o["rect"][1], o["rect"][0]))
+    print(json.dumps(out))
+
+
 def main():
+    if sys.argv[1] == "--list":
+        return listing(clean(" ".join(sys.argv[2:])))
     if sys.argv[1] == "--name":
         return by_name(clean(sys.argv[2]))
     x, y = float(sys.argv[1]), float(sys.argv[2])
