@@ -60,6 +60,32 @@ pub(super) fn deictic(text: &str) -> Option<(crate::desktop::MouseButton, u8)> {
     .then_some((button, count))
 }
 
+/// "Click the Search menu", "click on Save", "click File": the name of a control
+/// to find in the focused window. None for gaze clicks ("click this") and for
+/// anything longer than a few words.
+pub(super) fn named_click(text: &str) -> Option<String> {
+    if deictic(text).is_some() {
+        return None;
+    }
+    let phrase = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rest = phrase.strip_prefix("click ")?;
+    // "… in the text editor": the window part only says where; the focused window is searched.
+    let rest = rest.split(" in ").next().unwrap_or(rest);
+    let rest = rest.strip_prefix("on ").unwrap_or(rest);
+    let rest = rest.strip_prefix("the ").unwrap_or(rest);
+    let name = ["button", "menu", "tab", "link", "icon", "item", "option"]
+        .iter()
+        .find_map(|k| rest.strip_suffix(&format!(" {k}")))
+        .unwrap_or(rest)
+        .trim();
+    (!name.is_empty() && name.split_whitespace().count() <= 3).then(|| name.to_string())
+}
+
 /// "Go to sleep", said on its own: close the microphone and stop watching.
 #[cfg(feature = "perception")]
 pub(super) fn is_sleep(text: &str) -> bool {
@@ -414,5 +440,16 @@ mod deictic_tests {
         assert_eq!(deictic("double click that").map(|(_, n)| n), Some(2));
         assert!(deictic("click the save button").is_none());
         assert!(deictic("clicking").is_none());
+        assert_eq!(named_click("Click the Search menu."), Some("search".into()));
+        assert_eq!(named_click("click on Save"), Some("save".into()));
+        assert_eq!(named_click("click this"), None);
+        assert_eq!(
+            named_click("click the search menu in the text editor"),
+            Some("search".into())
+        );
+        assert_eq!(
+            named_click("click the big red button over there please"),
+            None
+        );
     }
 }

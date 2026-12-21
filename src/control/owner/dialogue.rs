@@ -774,6 +774,7 @@ impl Owner {
                 .then(|| {
                     instant::parse(&text)
                         .or_else(|| gaze_click.and_then(Result::ok))
+                        .or_else(|| self.named_click(&text))
                         .or_else(|| fast_path(&text))
                 })
                 .flatten()
@@ -959,6 +960,42 @@ impl Owner {
                 let _ = tx.send(Ok(CommandOutcome::Failed));
             }
             None => {}
+        }
+    }
+
+    /// "Click the Search menu" on a control found by name in the focused window's
+    /// accessibility tree: no screenshot, no model. None (the planner decides) when
+    /// it isn't found, or when it is risky (Delete, Send), which keeps its card.
+    fn named_click(&self, text: &str) -> Option<Update> {
+        #[cfg(target_os = "linux")]
+        {
+            let name = instant::named_click(text)?;
+            if gate::destructive(&name) {
+                return None;
+            }
+            let (x, y, what) = super::native::named(&name)?;
+            let bounds = self
+                .last
+                .as_ref()
+                .map(|o| o.bounds)
+                .or(*super::work::SEEN_BOUNDS.lock().unwrap())
+                .or_else(super::native::screen_bounds)?;
+            let nx = (x - f64::from(bounds.x)) / f64::from(bounds.width.max(1));
+            let ny = (y - f64::from(bounds.y)) / f64::from(bounds.height.max(1));
+            if !((0.0..1.0).contains(&nx) && (0.0..1.0).contains(&ny)) {
+                return None;
+            }
+            tracing::info!("Clicking {what} by name");
+            Some(Update::Ready(Action::Click {
+                target: Target::Point(NormPoint { x: nx, y: ny }),
+                button: crate::desktop::MouseButton::Left,
+                count: 1,
+            }))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = text;
+            None
         }
     }
 

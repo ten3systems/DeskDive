@@ -50,24 +50,39 @@ pub(super) fn window_titles() -> Option<String> {
 /// Gives up after 400 ms or when nothing clickable is within 60 px.
 #[cfg(target_os = "linux")]
 pub(super) fn snap(x: f64, y: f64, title: Option<&str>) -> Option<(f64, f64, String)> {
+    run_snap(
+        &[
+            format!("{x:.0}"),
+            format!("{y:.0}"),
+            "60".into(),
+            title.unwrap_or("").to_lowercase(),
+        ],
+        400,
+    )
+}
+
+/// The centre of the clickable element called `name` in the focused window
+/// (accessibility tree), for "click the Search menu" without a screenshot.
+#[cfg(target_os = "linux")]
+pub(super) fn named(name: &str) -> Option<(f64, f64, String)> {
+    run_snap(&["--name".into(), name.into()], 800)
+}
+
+/// Run perception/scripts/snap.py with `args`, killed after `cap_ms`.
+#[cfg(target_os = "linux")]
+fn run_snap(args: &[String], cap_ms: u64) -> Option<(f64, f64, String)> {
     const SCRIPT: &str = include_str!("../../perception/scripts/snap.py");
-    let mut cmd = std::process::Command::new("/usr/bin/python3");
-    cmd.args([
-        "-I",
-        "-c",
-        SCRIPT,
-        &format!("{x:.0}"),
-        &format!("{y:.0}"),
-        "60",
-    ])
-    .arg(title.unwrap_or("").to_lowercase())
-    .stdin(Stdio::null())
-    .stderr(Stdio::null())
-    .stdout(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = std::process::Command::new("/usr/bin/python3")
+        .args(["-I", "-c", SCRIPT])
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
     let start = std::time::Instant::now();
     while child.try_wait().ok()?.is_none() {
-        if start.elapsed() > std::time::Duration::from_millis(400) {
+        if start.elapsed() > std::time::Duration::from_millis(cap_ms) {
             let _ = child.kill();
             let _ = child.wait();
             return None;
@@ -178,9 +193,32 @@ fn fast_resolve(
         return Some(("open_url", name.to_string()));
     }
     let launch = matches!(verb, "open" | "open up" | "launch" | "start");
-    let by_class = open
-        .iter()
-        .find(|(title, class)| title.to_lowercase() == name || class.split('.').any(|c| c == name));
+    // Kinds of app by their usual window classes: "the text editor", "the browser".
+    let kinds: &[&str] = match name {
+        "text editor" | "editor" => &[
+            "mousepad",
+            "gedit",
+            "gnome-text-editor",
+            "texteditor",
+            "kate",
+            "xed",
+            "pluma",
+            "code",
+        ],
+        "browser" | "web browser" => &[
+            "firefox",
+            "navigator",
+            "chrome",
+            "google-chrome",
+            "chromium",
+            "brave-browser",
+        ],
+        "file manager" => &["nautilus", "thunar", "nemo", "dolphin", "pcmanfm"],
+        _ => &[],
+    };
+    let by_class = open.iter().find(|(title, class)| {
+        title.to_lowercase() == name || class.split('.').any(|c| c == name || kinds.contains(&c))
+    });
     let by_title = || {
         open.iter().find(|(title, _)| {
             title
@@ -244,6 +282,15 @@ mod fast_tests {
             Some(("launch_app", "files".into()))
         );
         assert_eq!(run("open firefox and go to example.com", false), None);
+        assert_eq!(
+            run("Focus the text editor window.", false),
+            None,
+            "no editor open in this list"
+        );
+        assert_eq!(
+            run("switch to the browser", false),
+            Some(("focus_window", "Files - Mozilla Firefox".into()))
+        );
         assert_eq!(run("in firefox, go to example.com", false), None);
     }
 }

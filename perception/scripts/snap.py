@@ -2,6 +2,7 @@
 """Snap a gaze point to the nearest clickable thing, via the accessibility tree (AT-SPI).
 
     snap.py X Y [RADIUS] [WINDOW_TITLE] [PID]  ->  prints "X Y role name" or nothing
+    snap.py --name NAME  ->  the clickable element called NAME in the focused window
 
 PID (the window's _NET_WM_PID) picks the application without asking each one
 its name: a busy app (gnome-shell) can take most of a second to answer.
@@ -67,7 +68,65 @@ def showing(acc):
         return False
 
 
+def clean(name):
+    return " ".join((name or "").replace("_", "").replace("…", "").replace("...", "").lower().split())
+
+
+def by_name(wanted):
+    """Centre of the showing, clickable element named `wanted` in the focused window's
+    application: an exact name beats a prefix, a smaller box beats a bigger one."""
+    try:
+        pid = int(subprocess.run(["xdotool", "getactivewindow", "getwindowpid"],
+                                 capture_output=True, text=True, timeout=1).stdout.strip())
+    except Exception:
+        return
+    Atspi.set_timeout(300, 1000)
+    desktop = Atspi.get_desktop(0)
+    roots = []
+    for i in range(desktop.get_child_count()):
+        try:
+            app = desktop.get_child_at_index(i)
+            if app is not None and app.get_process_id() == pid:
+                roots += [app.get_child_at_index(j) for j in range(app.get_child_count())]
+        except Exception:
+            continue
+    # The active frame first.
+    def active(w):
+        try:
+            return w.get_state_set().contains(Atspi.StateType.ACTIVE)
+        except Exception:
+            return False
+    roots = sorted((r for r in roots if r is not None), key=lambda r: not active(r))[:1]
+    best, seen, stack = None, 0, roots
+    while stack and seen < MAX_NODES:
+        acc = stack.pop()
+        seen += 1
+        try:
+            n = acc.get_child_count()
+            role = acc.get_role_name()
+        except Exception:
+            continue
+        if role in CLICKABLE and showing(acc):
+            name = clean(acc.get_name())
+            r = rect(acc)
+            if name and r and r[2] > 0 and r[3] > 0 and (name == wanted or name.startswith(wanted + " ")):
+                key = (name != wanted, r[2] * r[3])
+                if best is None or key < best[0]:
+                    best = (key, r, role, name)
+        if not showing(acc) and role not in ("frame", "window", "application"):
+            continue
+        for i in range(min(n, 500)):
+            c = acc.get_child_at_index(i)
+            if c is not None:
+                stack.append(c)
+    if best:
+        _, r, role, name = best
+        print(f"{round(r[0] + r[2] / 2)} {round(r[1] + r[3] / 2)} {role} {name[:60]}")
+
+
 def main():
+    if sys.argv[1] == "--name":
+        return by_name(clean(sys.argv[2]))
     x, y = float(sys.argv[1]), float(sys.argv[2])
     radius = float(sys.argv[3]) if len(sys.argv) > 3 else 60
     title = sys.argv[4].lower() if len(sys.argv) > 4 else ""
