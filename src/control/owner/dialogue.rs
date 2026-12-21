@@ -693,7 +693,11 @@ impl Owner {
             self.desktop
                 .capabilities()
                 .capture
-                .then(|| instant::parse(&text).or_else(|| self.gaze_click(&text)))
+                .then(|| {
+                    instant::parse(&text)
+                        .or_else(|| self.gaze_click(&text))
+                        .or_else(|| fast_path(&text))
+                })
                 .flatten()
         };
         let external_voice_grant = origin == CommandOrigin::CommittedSpeech
@@ -1612,7 +1616,9 @@ impl Owner {
                 if self.status.state == Running
                     || self.job.is_some()
                     || (self.desktop.capabilities().capture
-                        && (instant::parse(&text).is_some() || self.gaze_click(&text).is_some()))
+                        && (instant::parse(&text).is_some()
+                            || self.gaze_click(&text).is_some()
+                            || fast_path(&text).is_some()))
                 {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
                         .await;
@@ -2258,5 +2264,23 @@ mod speech_onset {
         }
         assert_eq!(gate.floor, 360.0);
         assert!(gate.push(vec![1_100; 4_800]).is_some());
+    }
+}
+
+/// Open, switch to or go to something named plainly: a native action, no model.
+fn fast_path(text: &str) -> Option<Update> {
+    #[cfg(target_os = "linux")]
+    {
+        let (intent, target) = super::native::fast_path(text)?;
+        Some(Update::SemanticAction {
+            expected_effect: format!("{target} is in front"),
+            intent: intent.into(),
+            target,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        None
     }
 }

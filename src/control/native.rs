@@ -45,6 +45,97 @@ pub(super) fn window_titles() -> Option<String> {
     (!titles.is_empty()).then(|| serde_json::json!(titles).to_string())
 }
 
+/// Open windows as (title, class) from `wmctrl -lx`.
+#[cfg(target_os = "linux")]
+fn windows() -> Vec<(String, String)> {
+    let Ok(out) = std::process::Command::new("wmctrl")
+        .arg("-lx")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            // id desktop class host title...
+            let mut parts = l.split_whitespace();
+            let (_, _, class, _) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            let title = parts.collect::<Vec<_>>().join(" ");
+            (!title.is_empty() && title != "ddperc-overlay").then(|| (title, class.to_lowercase()))
+        })
+        .collect()
+}
+
+/// "Open firefox", "switch to the terminal", "go to example.com": done directly,
+/// without the planner, when the name matches an open window, an installed app
+/// or a web address. Anything else (or anything longer) goes to the planner.
+#[cfg(target_os = "linux")]
+pub(super) fn fast_path(text: &str) -> Option<(&'static str, String)> {
+    let lower = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    if lower.len() > 60
+        || [" and ", " then ", ",", ";"]
+            .iter()
+            .any(|c| lower.contains(c))
+    {
+        return None;
+    }
+    let (verb, rest) = [
+        "switch to ",
+        "focus on ",
+        "focus ",
+        "go to ",
+        "open up ",
+        "open ",
+        "launch ",
+        "start ",
+        "show me ",
+        "show ",
+    ]
+    .iter()
+    .find_map(|v| lower.strip_prefix(v).map(|r| (v.trim(), r)))?;
+    let name = rest
+        .trim()
+        .trim_start_matches("the ")
+        .trim_end_matches(" window")
+        .trim_end_matches(" app")
+        .trim();
+    if name.is_empty() || name.split_whitespace().count() > 4 {
+        return None;
+    }
+    let looks_like_url = !name.contains(' ')
+        && name.contains('.')
+        && Url::parse(&format!(
+            "https://{}",
+            name.trim_start_matches("https://")
+                .trim_start_matches("http://")
+        ))
+        .is_ok_and(|u| u.host_str().is_some_and(|h| h.contains('.')));
+    if looks_like_url && matches!(verb, "go to" | "open" | "open up" | "show" | "show me") {
+        return Some(("open_url", name.to_string()));
+    }
+    let open = windows();
+    let hit = open
+        .iter()
+        .find(|(title, class)| title.to_lowercase() == name || class.split('.').any(|c| c == name))
+        .or_else(|| {
+            open.iter().find(|(title, _)| {
+                title
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == name)
+            })
+        });
+    if let Some((title, _)) = hit {
+        return Some(("focus_window", title.clone()));
+    }
+    if matches!(verb, "open" | "open up" | "launch" | "start") && desktop_id(name).is_some() {
+        return Some(("launch_app", name.to_string()));
+    }
+    None
+}
+
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
     #[cfg(target_os = "windows")]
     if intent == "launch_app" {

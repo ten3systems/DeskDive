@@ -544,7 +544,8 @@ impl Work {
             }
             _ => return Ok(ResultMsg::Failed("Unsupported action".into())),
         };
-        if instant || effect.is_empty() {
+        // Native actions (launch, focus, open a page) are checked even when instant.
+        if (instant && predicate.is_none()) || effect.is_empty() {
             let grounding =
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
