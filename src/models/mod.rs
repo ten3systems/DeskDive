@@ -37,6 +37,10 @@ pub type Output<T> = BoxStream<'static, Result<T, ModelError>>;
 
 pub trait Speech: Send + Sync {
     fn open(&self, ctx: Ctx, pcm: Input<Pcm>) -> Output<SpeechEvent>;
+    /// Audio given to this recogniser stays on this machine (loopback endpoint).
+    fn is_local(&self) -> bool {
+        false
+    }
 }
 
 pub trait Brain: Send + Sync {

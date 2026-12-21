@@ -171,6 +171,17 @@ impl PerceptionHandle {
         })
         .await
     }
+    /// Wake ddperc ("wake up" heard while listening asleep); returns once it is awake.
+    pub async fn wake_up(&self) -> Result<(), String> {
+        if !self.sleep.borrow().asleep {
+            return Ok(());
+        }
+        // ddperc's toggle: only sent while it says it's asleep.
+        self.tell_until(serde_json::json!({"type": "sleep_toggle"}), |v| {
+            v["type"] == "sleep" && v["asleep"] == false
+        })
+        .await
+    }
     /// Send ddperc a message; returns once it says it took effect, with a `reply` event.
     pub async fn tell(&self, msg: serde_json::Value, reply: &str) -> Result<(), String> {
         self.tell_until(msg, |v| v["type"] == reply).await

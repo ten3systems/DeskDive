@@ -343,6 +343,10 @@ fn continuous(mut segments: Output<Segment>) -> Output<Segment> {
 }
 
 impl Speech for Transcriber {
+    fn is_local(&self) -> bool {
+        self.local
+    }
+
     fn open(&self, ctx: Ctx, pcm: Input<Pcm>) -> Output<SpeechEvent> {
         let mut policy = super::POLICY.try_with(|slot| slot.take()).ok().flatten();
         let pcm = match policy.as_mut().and_then(|p| p.local_only.take()) {

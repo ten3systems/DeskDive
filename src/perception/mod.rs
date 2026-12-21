@@ -14,6 +14,7 @@ mod actions;
 mod client;
 mod events;
 mod gated_audio;
+pub mod listen;
 
 pub use actions::{spawn_lock_pause, spawn_menu_actions, spawn_mode_reports};
 pub use client::{

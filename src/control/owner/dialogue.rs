@@ -551,6 +551,12 @@ impl<'a> RememberIntent<'a> {
 }
 
 fn addressed<'a>(config: &ControlConfig, text: &'a str) -> Option<&'a str> {
+    // Asleep but listening: only what calls DeskDive by name gets through.
+    #[cfg(feature = "perception")]
+    if crate::perception::listen::active() {
+        let words = crate::perception::listen::wake_words(&config.wake_words);
+        return crate::models::decider::after_wake_word(text, &words);
+    }
     if !config.wake_enabled {
         return Some(text);
     }
@@ -1789,6 +1795,10 @@ impl Owner {
             return;
         }
         let duplex = self.models.capabilities.brain_audio_input;
+        // Listening sleep needs a recogniser on this machine and a brain that
+        // only gets text; otherwise sleep stays deaf.
+        #[cfg(feature = "perception")]
+        crate::perception::listen::set_local_pipeline(self.models.speech.is_local() && !duplex);
         let events = self.events.clone();
         let pcm = audio
             .capture_16k()
@@ -1927,6 +1937,46 @@ impl Owner {
                 return;
             }
         };
+        // Asleep and listening: "wake up" (with or without the name) wakes ddperc,
+        // and anything else that doesn't call DeskDive by name is dropped here.
+        #[cfg(feature = "perception")]
+        if let Some(Ok(SpeechEvent::Partial(text) | SpeechEvent::Final(text))) = &event
+            && crate::perception::listen::active()
+        {
+            let words = crate::perception::listen::wake_words(&self.config.wake_words);
+            let called = crate::models::decider::after_wake_word(text, &words);
+            let final_ = matches!(&event, Some(Ok(SpeechEvent::Final(_))));
+            if final_
+                && [called, Some(text.as_str())]
+                    .into_iter()
+                    .flatten()
+                    .any(crate::perception::listen::is_wake_up)
+            {
+                self.partial(String::new());
+                if let Some(mic) = self.speech.as_mut() {
+                    mic.started_in = None;
+                    mic.check = None;
+                }
+                if let Some(perception) = crate::perception::shared() {
+                    tokio::spawn(async move {
+                        if let Err(e) = perception.wake_up().await {
+                            tracing::warn!("Perception did not wake: {e}");
+                        }
+                    });
+                }
+                return;
+            }
+            if called.is_none_or(str::is_empty) {
+                if final_ {
+                    self.partial(String::new());
+                    if let Some(mic) = self.speech.as_mut() {
+                        mic.started_in = None;
+                        mic.check = None;
+                    }
+                }
+                return;
+            }
+        }
         // Works in any state, and needs no name in front.
         #[cfg(feature = "perception")]
         if let Some(Ok(SpeechEvent::Final(text))) = &event

@@ -28,6 +28,8 @@ pub struct GatedAudio {
     mic: watch::Receiver<Option<String>>,
     sleep: watch::Receiver<SleepState>,
     preroll_samples: usize,
+    /// Whether listening sleep may run (see `listen`); a field so tests can set it.
+    listen_asleep: fn() -> bool,
 }
 
 impl GatedAudio {
@@ -44,7 +46,14 @@ impl GatedAudio {
             mic,
             sleep,
             preroll_samples: RATE * preroll_ms as usize / 1000,
+            listen_asleep: super::listen::allowed,
         }
+    }
+
+    #[cfg(test)]
+    fn listening_asleep(mut self, allowed: fn() -> bool) -> Self {
+        self.listen_asleep = allowed;
+        self
     }
 }
 
@@ -122,6 +131,7 @@ impl AudioBackend for GatedAudio {
         let mut gate = self.gate.clone();
         let mut sleep = self.sleep.clone();
         let preroll = self.preroll_samples;
+        let listen_asleep = self.listen_asleep;
         let mut core = GateCore::new(preroll);
         let (tx, mut rx) = mpsc::channel::<Result<Pcm, AudioError>>(64);
         tokio::spawn(async move {
@@ -129,8 +139,11 @@ impl AudioBackend for GatedAudio {
                 Some(s) => backend.capture_16k_from(&s),
                 None => backend.capture_16k(),
             };
+            // Listening sleep: asleep, the microphone stays on with the gate
+            // bypassed, for a local recogniser that only acts on the wake word.
+            let deaf = |asleep: bool| asleep && !listen_asleep();
             let mut asleep = sleep.borrow_and_update().asleep;
-            let mut inner = if asleep {
+            let mut inner = if deaf(asleep) {
                 silence()
             } else {
                 open(mic.borrow_and_update().clone())
@@ -144,13 +157,17 @@ impl AudioBackend for GatedAudio {
                         let now = sleep.borrow_and_update().asleep;
                         if now != asleep {
                             asleep = now;
-                            tracing::info!("Perception: {}", if now { "asleep, microphone closed" } else { "awake" });
+                            tracing::info!("Perception: {}", match (now, deaf(now)) {
+                                (false, _) => "awake",
+                                (true, true) => "asleep, microphone closed",
+                                (true, false) => "asleep, listening for the wake word only",
+                            });
                             core = GateCore::new(preroll);
-                            inner = if now { silence() } else { open(mic.borrow_and_update().clone()) };
+                            inner = if deaf(now) { silence() } else { open(mic.borrow_and_update().clone()) };
                         }
                         continue;
                     }
-                    Ok(()) = mic.changed(), if !asleep => {
+                    Ok(()) = mic.changed(), if !deaf(asleep) => {
                         // Audio from the old microphone must not follow into the new one.
                         let source = mic.borrow_and_update().clone();
                         tracing::info!("Perception: microphone is now {}", source.as_deref().unwrap_or("the system default"));
@@ -165,6 +182,12 @@ impl AudioBackend for GatedAudio {
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
                         return;
+                    }
+                    Ok(pcm) if asleep && !deaf(asleep) => {
+                        // Re-checked per chunk: if the pipeline stops being local, go deaf.
+                        if tx.send(Ok(pcm)).await.is_err() {
+                            return;
+                        }
                     }
                     Ok(pcm) => {
                         let state = *gate.borrow_and_update();
@@ -315,6 +338,46 @@ mod tests {
         }
         sleep.send_replace(SleepState::default());
         while s.next().await.unwrap().unwrap()[0] != 7 {}
+    }
+
+    #[tokio::test]
+    async fn listening_asleep_passes_the_microphone_ungated_only_when_allowed() {
+        let (_gate, grx) = watch::channel(GateState::Closed);
+        let (sleep, srx) = watch::channel(SleepState {
+            asleep: true,
+            locked: false,
+        });
+        let audio = GatedAudio::new(
+            Arc::new(Scripted),
+            grx,
+            watch::channel(None).1,
+            srx.clone(),
+            0,
+        )
+        .listening_asleep(|| true);
+        let mut s = audio.capture_16k();
+        // gate closed, but asleep-listening hears the raw microphone
+        assert_eq!(s.next().await.unwrap().unwrap()[0], 7);
+        // awake again: the gate rules (closed = silence)
+        sleep.send_replace(SleepState::default());
+        while s.next().await.unwrap().unwrap()[0] != 0 {}
+        // not allowed (e.g. a cloud recogniser): asleep stays deaf
+        let audio = GatedAudio::new(
+            Arc::new(Scripted),
+            watch::channel(GateState::Closed).1,
+            watch::channel(None).1,
+            watch::channel(SleepState {
+                asleep: true,
+                locked: false,
+            })
+            .1,
+            0,
+        )
+        .listening_asleep(|| false);
+        let mut s = audio.capture_16k();
+        for _ in 0..5 {
+            assert_eq!(s.next().await.unwrap().unwrap(), vec![0; 320]);
+        }
     }
 
     struct Scripted;
