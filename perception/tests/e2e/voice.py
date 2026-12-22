@@ -78,6 +78,10 @@ def asleep() -> bool:
     return next((e["asleep"] for e in reversed(events) if e["type"] == "sleep"), False)
 
 
+def panel():
+    return next((e["show"] for e in reversed(events) if e["type"] == "panel"), None)
+
+
 def listen():
     c = socket.socket(socket.AF_UNIX)
     c.connect(str(SOCK))
@@ -125,6 +129,8 @@ STEPS = [  # said, what must be true afterwards, how long to give it (a negative
     # Two ways to read it: the options come up as circles where you looked, and saying something else closes them.
     ("Close one of the windows.", lambda: choice_open(), 30),
     ("Never mind, leave them both open.", lambda: not choice_open() and active() in ("Terminal",) + tuple(w for w in [active()] if "Mousepad" in w), 20),
+    ("Show the log.", lambda: panel() is True, 12),
+    ("Hide the log.", lambda: panel() is False, 12),
     ("Go to sleep.", asleep, 12),
     ("I was going to switch to the text editor, but never mind that now.", lambda: asleep() and active() == "Terminal", -8),
     ("So anyway, computer, switch to the text editor.", lambda: "Mousepad" in active() and asleep(), 12),
@@ -153,6 +159,7 @@ try:
     threading.Thread(target=listen, daemon=True).start()
     start("/usr/bin/python3", "-m", "ddperc.overlay", log=T / "overlay.log")
     start(REPO / "target/release/deskdive", "--config", cfg, "daemon", "run", log=T / "deskdive.log")
+    start("/usr/bin/python3", "-m", "ddperc.panel", "--session", T, "--run", f"{REPO / 'target/release/deskdive'} --config {cfg}", log=T / "panel.log")
     time.sleep(7)
     if not events:
         sys.exit("ddperc sent nothing; see --keep-log")
@@ -192,7 +199,7 @@ finally:
     sp.run(["pactl", "unload-module", sink])
     if a.keep_log:
         a.keep_log.mkdir(parents=True, exist_ok=True)
-        for f in ("deskdive.log", "ddperc.log", "overlay.log"):
+        for f in ("deskdive.log", "ddperc.log", "overlay.log", "panel.log"):
             if (T / f).exists():
                 shutil.copy(T / f, a.keep_log / f)
         (a.keep_log / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))

@@ -223,8 +223,13 @@ def main(argv: list[str] | None = None) -> None:
             bus.emit("state", sticky="state", state=state, muted=muted)
             if menu and menu.page == "choice" and menu.is_open and state == "running":  # answered some other way
                 on_menu([menu.close("moved_on")])
+        elif kind == "panel":  # DeskDive, the planner or the window itself: show or hide the session log
+            if menu:
+                menu.panel = bool(msg.get("show"))
+            bus.emit("panel", sticky="panel", show=bool(msg.get("show")))
         elif kind == "say" and isinstance(msg.get("text"), str):
-            bus.emit("say", text=msg["text"][:400])
+            long = {"all": msg["text"][:4000]} if len(msg["text"]) > 400 else {}  # the box is small; the log window isn't
+            bus.emit("say", text=msg["text"][:400], **long)
         elif kind == "choices" and isinstance(msg.get("options"), list):  # DeskDive needs you to pick
             options = [str(o) for o in msg["options"] if str(o).strip()]
             at = msg.get("at")
@@ -334,6 +339,9 @@ def main(argv: list[str] | None = None) -> None:
                 bus.emit(mev.type, **mev.fields)
             if mev.type == "menu_select" and mev.fields["id"] == "dictate":
                 on_gate(gate.dictate(now))
+            if mev.type == "menu_select" and mev.fields["id"] == "log":
+                menu.panel = not menu.panel
+                bus.emit("panel", sticky="panel", show=menu.panel)
             if mev.type == "menu_select" and mev.fields["id"] == "reading" and reader:
                 reading(not reader.on, "menu")
             if mev.type == "menu_select" and mev.fields["id"] == "sleep":

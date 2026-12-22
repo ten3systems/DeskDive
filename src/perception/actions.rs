@@ -429,6 +429,20 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
                         {
                             (answer, after) = said.split_at(at + end);
                         }
+                        // The planner may end with "Log: show" or "Log: hide".
+                        let answer: String = answer
+                            .lines()
+                            .filter(|line| {
+                                let line = line.trim().trim_matches('*').to_ascii_lowercase();
+                                match line.strip_prefix("log:").map(str::trim) {
+                                    Some("show") => crate::perception::log_window(true),
+                                    Some("hide") => crate::perception::log_window(false),
+                                    _ => return true,
+                                }
+                                false
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
                         let words: Vec<_> = answer.split_whitespace().collect();
                         let (text, options) = split_choices(&words.join(" "));
                         let text = if options.is_empty() {

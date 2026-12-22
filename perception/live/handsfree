@@ -164,6 +164,7 @@ dive() { "$DD/target/release/deskdive" --config "$CFG" "$@"; }
 DP=$!
 for _ in $(seq 20); do dive daemon status >/dev/null 2>&1 && break; kill -0 $DP 2>/dev/null || break; sleep 0.5; done
 kill -0 $DP 2>/dev/null || { say "DeskDive stopped:"; tail -5 "$S/deskdive.log"; exit 1; }
+PYTHONPATH=$P /usr/bin/python3 -m ddperc.panel --session "$S" --socket "$SOCK" --run "$(printf '%q ' "$DD/target/release/deskdive" --config "$CFG")" 2>"$L/panel" &
 python3 -I "$P/scripts/sentinel.py" "$S/deskdive.log" "$S/ddperc.log" "$S/bridge.log" --socket "$SOCK" --local http://127.0.0.1:18092/v1 --model watch \
   --report "$S/watcher.md" >"$S/watcher.log" 2>&1 &
 sleep 2
@@ -171,7 +172,7 @@ if [ -n "$TOBIIFREE_DIR" ] && ! grep -q '"valid": *true' "$L/ev"; then say "No e
 say "Ready. Look at the dot for the menu, or just say what you want."
 say "\"cancel\" stops a task. \"go to sleep\" makes it ignore you until \"wake up\". Escape twice stops everything; Carry on in the menu brings it back."
 say "Ctrl-C here ends it all."
-say "You can type commands here too."
+say "\"show the log\" opens a window with what was heard and answered. You can type commands there, or here."
 tail -n 0 -f "$S/deskdive.log" | grep --line-buffered -vE '^ ?(INFO|DEBUG)|INFO|^$' &
 while :; do
   if IFS= read -r -t 2 line; then

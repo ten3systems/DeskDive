@@ -686,6 +686,15 @@ impl Owner {
             }
             return;
         }
+        #[cfg(feature = "perception")]
+        if crate::hands_free()
+            && let Some(show) = instant::log_window(&text)
+        {
+            crate::perception::log_window(show);
+            let message = if show { "Session log shown." } else { "Session log hidden." };
+            self.answer(reply, message.into(), CommandOutcome::Completed);
+            return;
+        }
         // "Show me": rings on what can be clicked; a look at one clicks it.
         #[cfg(all(feature = "perception", target_os = "linux"))]
         if let Some(words) = instant::show_me(&text)
@@ -2109,6 +2118,7 @@ impl Owner {
                         && (instant::parse(&text).is_some()
                             || (crate::hands_free()
                                 && (instant::deictic(&text).is_some()
+                                    || instant::log_window(&text).is_some()
                                     || fast_path_phrase(&text)
                                     || instant::named_click(&text).is_some()
                                     || browse(&text).is_some()

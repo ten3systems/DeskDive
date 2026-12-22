@@ -303,6 +303,7 @@ class RadialMenu:
         self.can_recalibrate = False  # the eye tracker can be recalibrated from Settings
         self.triggers: list[str] = []  # focus triggers that work here; none = not in the menu
         self.reading: Optional[bool] = None  # whether reading mode is on; None = not available, so not in the menu
+        self.panel: Optional[bool] = None  # whether the session log window is shown; None = there is none
         self._active_ms = 0  # opened, or last used a Settings item
         self._away_since: Optional[int] = None
         self._hover: dict[str, float] = {}
@@ -478,7 +479,8 @@ class RadialMenu:
             return [self._show("settings", t_ms, p)]
         if self.page == "main" and p.item is self.QUICK:
             reading = [] if self.reading is None else [MenuItem("reading", "Stop reading mode" if self.reading else "Reading mode")]
-            self._quick, self._first_quick = [*reading, *self.cfg.quick_items()], 0
+            log = [] if self.panel is None else [MenuItem("log", "Hide session log" if self.panel else "Session log")]
+            self._quick, self._first_quick = [*reading, *log, *self.cfg.quick_items()], 0
             return [self._show("quick", t_ms, p)]
         if i.startswith("mode:"):
             if i == "mode:standard" and self.mode != "standard":  # the only pick that asks for less checking

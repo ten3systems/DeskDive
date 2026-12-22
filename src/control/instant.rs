@@ -119,6 +119,32 @@ pub(super) fn show_me(text: &str) -> Option<String> {
 
 /// "Go to sleep", said on its own: close the microphone and stop watching.
 #[cfg(feature = "perception")]
+/// "Show the log", "hide the session log window", "close the history": whether
+/// the session log window should be shown (true) or hidden.
+pub(super) fn log_window(text: &str) -> Option<bool> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .filter(|w| !matches!(w.as_str(), "the" | "please" | "session" | "window" | "panel" | "me" | "up" | "my" | "chat"))
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["show" | "open" | "bring", "log" | "history" | "transcript"] => Some(true),
+        ["hide" | "close" | "dismiss", "log" | "history" | "transcript"] => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_session_log_is_shown_and_hidden_by_name() {
+    assert_eq!(log_window("Show the log."), Some(true));
+    assert_eq!(log_window("please open the session log window"), Some(true));
+    assert_eq!(log_window("Hide the chat history"), Some(false));
+    assert_eq!(log_window("close the window"), None);
+    assert_eq!(log_window("show me the log file in the terminal"), None);
+}
+
 pub(super) fn is_sleep(text: &str) -> bool {
     let words: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())

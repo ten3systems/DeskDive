@@ -108,6 +108,18 @@ pub fn mode_is(mode: crate::control::ExecutionMode) {
     send_mode();
 }
 
+/// Show or hide the session log window: what was heard, answered and done.
+pub(crate) fn log_window(show: bool) {
+    if let Some(h) = shared() {
+        tokio::spawn(async move {
+            tracing::info!("Session log window: {}", if show { "show" } else { "hide" });
+            if let Err(e) = h.tell(serde_json::json!({"type": "panel", "show": show}), "panel").await {
+                tracing::warn!("The session log window did not answer: {e}");
+            }
+        });
+    }
+}
+
 /// Tell ddperc the mode, if it runs.
 pub(crate) fn send_mode() {
     let (Some(mode), Some(h)) = (*MODE.lock().unwrap(), shared()) else {

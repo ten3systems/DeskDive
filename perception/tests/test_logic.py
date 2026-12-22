@@ -765,3 +765,20 @@ def test_reading_mode_scrolls_when_you_linger_low_in_a_window_once_switched_on()
     assert r.fixation(1700, 300, 300, w) is None  # looked up: starts over
     assert r.fixation(1900, 300, 900, w) is None
     assert r.fixation(2100, 300, 900, None) is None  # the dot, or no window
+
+
+def test_the_session_log_window_reads_the_trace():
+    from ddperc.panel import from_deskdive, from_events
+    d = lambda s: from_deskdive("00:16:57  INFO deskdive::control::owner::dialogue: " + s)
+    assert d('Heard "Scroll the page.", accepted true, while Listening, turn 1') == ("00:16:57", "you", "Scroll the page.")
+    assert d('Heard "uh", accepted false, while Running, turn 1')[1] == "detail"
+    assert d('Heard 16 chars, accepted true, while Listening, turn 1')[2].startswith("(text not kept")
+    assert d('Command CommittedSpeech, "Scroll the page.", while Listening, turn 1') is None
+    assert d('Command Cli, "open the \\"notes\\" file", while Ready, turn 2') == ("00:16:57", "typed", 'open the "notes" file')
+    assert d('Shown at the dot: "Scrolled down."') == ("00:16:57", "it", "Scrolled down.")
+    assert d('Offering choices: "Which one?" ["Mousepad", "Terminal"]')[1] == "offer"
+    assert from_deskdive(" WARN deskdive::x: Reading scroll failed")[1:] == ("detail", "! Reading scroll failed")
+    assert from_deskdive("thread panicked") is None
+    assert from_events('00:17:01 {"t":1,"type":"say","text":"Hi"}') == ("00:17:01", "it", "Hi")
+    assert "loudness 300" in from_events('00:17:01 {"t":1,"type":"utterance","path":"x","ms":900,"loud":300,"loud_frames":0}')[2]
+    assert from_events('00:17:01 {"t":1,"type":"gaze_window"}') is None

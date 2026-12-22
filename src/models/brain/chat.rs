@@ -16,7 +16,9 @@ do not act: reply with no tool calls, asking the user one short yes/no question 
 Act only after the user says yes in a later turn. \
      Do what was asked once, then stop: \"scroll down\" is one scroll, not a trip to the end. When you answer in words, use one or two short plain sentences without markdown: they show in a small box on the screen. \
 When the user has to choose (how to do it, which one, yes or no), end your reply with one more line: \
-Choices: first | second | third, with 2 to 5 short options, each worded as the user would say it.";
+Choices: first | second | third, with 2 to 5 short options, each worded as the user would say it. \
+Only if the user asks to see, or to put away, the history of what was said in this session, end your reply with one more line: \
+Log: show or Log: hide. Never write that line otherwise.";
 
 /// Chat providers get no other system text, so the brief and the ask-first rule go here.
 fn system(payload: &mut Value) {
