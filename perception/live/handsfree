@@ -15,7 +15,7 @@ LIVE_ENV=${LIVE_ENV:-$HOME/.config/ddperc/live.env}
 [ -f "$LIVE_ENV" ] && . "$LIVE_ENV"
 export TOBIIFREE_DIR
 say() { printf '%s\n' "$*"; }
-up() { curl -s -m 2 -o /dev/null "http://127.0.0.1:$1/health"; }
+up() { curl -sf -m 2 -o /dev/null "http://127.0.0.1:$1/health"; }  # -f: a model still loading answers 503
 wait_up() { for _ in $(seq "$2"); do up "$1" && return; sleep 1; done; return 1; }
 
 stop_all() {  # everything a start launches shares its process group
@@ -122,7 +122,8 @@ esac
 stop_all; echo $$ > "$PIDF"
 printf 'export DISPLAY=%q XAUTHORITY=%q\n' "${DISPLAY:-}" "${XAUTHORITY:-}" > "$SCREENF"
 L=$(mktemp -d -t ddperc-live-XXXX)  # what was said and seen is gone when it stops
-trap 'trap - EXIT HUP INT TERM; rm -rf "$L"; rm -f "$PIDF"; kill -- -$$ 2>/dev/null' EXIT HUP INT TERM
+LAST=$HOME/.cache/ddperc/last-session  # DeskDive's timed log of the last run, on this machine only, to trace slow or odd answers
+trap 'trap - EXIT HUP INT TERM; mkdir -p -m 700 "$LAST"; cp "$L/deskdive.log" "$LAST/" 2>/dev/null; rm -rf "$L"; rm -f "$PIDF"; kill -- -$$ 2>/dev/null' EXIT HUP INT TERM
 if [ "${1:-start}" = start ]; then
   say "Starting the local models"; models_up || exit 1
   if decider; then CFG=$(live_config 1); else say "The small risk checker isn't running, so the planner judges risk itself"; CFG=$(live_config 0); fi
@@ -149,7 +150,7 @@ for d in right:NEXT left:PREV; do  # your own GNOME shortcuts for changing works
   [ -n "$k" ] && export "DESKDIVE_PERCEPTION_WORKSPACE_${d#*:}=$(sed 's/control/ctrl/;s/primary/ctrl/;s/page_up/pageup/;s/page_down/pagedown/' <<<"$k")"
 done
 dive() { "$DD/target/release/deskdive" --config "$CFG" "$@"; }
-(cd "$WORKDIR" && DESKDIVE_PERCEPTION=$SOCK NO_COLOR=1 RUST_LOG=${RUST_LOG:-info} exec "$DD/target/release/deskdive" --config "$CFG" daemon run) </dev/null >"$L/deskdive.log" 2>&1 &
+(cd "$WORKDIR" && DESKDIVE_PERCEPTION=$SOCK NO_COLOR=1 RUST_LOG=${RUST_LOG:-info} exec "$DD/target/release/deskdive" --config "$CFG" daemon run) </dev/null > >(gawk '{ print strftime("%H:%M:%S"), $0; fflush() }' >"$L/deskdive.log") 2>&1 &
 DP=$!
 for _ in $(seq 20); do dive daemon status >/dev/null 2>&1 && break; kill -0 $DP 2>/dev/null || break; sleep 0.5; done
 kill -0 $DP 2>/dev/null || { say "DeskDive stopped:"; tail -5 "$L/deskdive.log"; exit 1; }

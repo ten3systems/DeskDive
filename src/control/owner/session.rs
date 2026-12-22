@@ -257,6 +257,26 @@ impl Owner {
         state: SessionState,
         cause: ControlError,
     ) -> Result<(), ControlError> {
+        if crate::hands_free() && matches!(state, Paused | Terminated) && self.status.state != state
+        {
+            // Rare, and otherwise untraceable afterwards: who stopped it.
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            let from: Vec<_> = trace
+                .lines()
+                .filter(|l| l.contains("deskdive::") && !l.contains("interrupt"))
+                .take(4)
+                .map(|l| {
+                    l.trim()
+                        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ':')
+                        .trim()
+                })
+                .collect();
+            tracing::info!(
+                "Session {:?} -> {state:?} from {}",
+                self.status.state,
+                from.join(" < ")
+            );
+        }
         if matches!(state, Paused | Terminated | Editing) {
             self.authority.revoke();
             self.voice_grant = None;

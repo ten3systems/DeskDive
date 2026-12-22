@@ -714,3 +714,13 @@ def test_runtime_dir_refuses_shared_dirs(monkeypatch, tmp_path):
         runtime_dir()
     tmp_path.chmod(0o700)
     assert runtime_dir() == tmp_path
+
+
+def test_dropped_speech_hint_only_for_a_moving_jaw_and_not_too_often():
+    from ddperc import main as m
+    m._hinted[0] = -1e9
+    assert not m.dropped_hint("jaw_unconfirmed=0.02", 100.0)  # a still face: not you
+    assert not m.dropped_hint("foreign_speech", 100.0)
+    assert m.dropped_hint("jaw_unconfirmed=0.06", 100.0)
+    assert not m.dropped_hint("jaw_unconfirmed=0.07", 120.0)
+    assert m.dropped_hint("jaw_unconfirmed=0.07", 131.0)

@@ -32,6 +32,22 @@ FACE_EMIT_MS = 100
 WAKE_MS = 1500  # look at the dot this long to wake it
 
 
+_hinted = [-1e9]
+
+
+def dropped_hint(reason: str, now_s: float, every_s: float = 30.0) -> bool:
+    """Whether to say at the dot that speech was dropped: only when the jaw moved a little
+    (likely you, quietly), never for a still face (a video or someone else), at most every 30 s."""
+    try:
+        jaw = float(reason.split("jaw_unconfirmed=")[1])
+    except (IndexError, ValueError):
+        return False
+    if jaw < 0.04 or now_s - _hinted[0] < every_s:
+        return False
+    _hinted[0] = now_s
+    return True
+
+
 def parse_rect(s: str) -> Rect:
     x, y, w, h = (int(v) for v in s.split(","))
     return Rect(x, y, w, h)
@@ -498,6 +514,8 @@ def main(argv: list[str] | None = None) -> None:
         if mic and ev.state == Gate.CLOSED and ev.prev == Gate.VERIFY:
             mic.discard_utterance()  # head turn / foreign speech: held audio is dropped unreleased
             bus.emit("utterance_discarded", reason=ev.reason)
+            if dropped_hint(ev.reason, time.monotonic()):
+                bus.emit("say", text="I heard talking but didn't see your mouth move, so I ignored it. Face the camera and try again.")
         if mic and ev.state == Gate.HOLD:
             on_voice()
         if mic and ev.state == Gate.CLOSED and ev.prev in (Gate.OPEN, Gate.HOLD):

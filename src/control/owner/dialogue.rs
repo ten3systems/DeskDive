@@ -655,6 +655,15 @@ impl Owner {
         text: String,
         reply: Option<CommandReply>,
     ) {
+        if crate::hands_free() {
+            // Lengths only: what you said stays out of the log.
+            tracing::info!(
+                "Command {origin:?}, {} chars, while {:?}, turn {}",
+                text.chars().count(),
+                self.status.state,
+                self.turn_id
+            );
+        }
         // Before the state checks: going to sleep is always allowed.
         #[cfg(feature = "perception")]
         if origin == CommandOrigin::CommittedSpeech
@@ -1693,6 +1702,13 @@ impl Owner {
                 }
             }
             BrainEvent::TextDelta(text) => {
+                static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                if crate::hands_free()
+                    && LOGGED.swap(self.turn_id, std::sync::atomic::Ordering::Relaxed)
+                        != self.turn_id
+                {
+                    tracing::info!("Answer text for turn {}", self.turn_id);
+                }
                 let _ = self.events.send(SessionEvent::Text(text));
             }
         }
