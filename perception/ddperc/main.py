@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> None:
             options = [str(o) for o in msg["options"] if str(o).strip()]
             at = msg.get("at")
             at = (int(at[0]), int(at[1])) if isinstance(at, list) and len(at) == 2 else None
-            if not menu or sleeper.asleep or recal or len(options) < 2 or (menu.is_open and menu.page == "question"):
+            if not menu or sleeper.asleep or recal or not options or (menu.is_open and menu.page == "question"):
                 bus.emit("say", text=f"{msg.get('question', '')} Say one: {', '.join(options)}"[:400])
             else:
                 if menu.is_open:

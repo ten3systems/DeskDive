@@ -784,8 +784,65 @@ impl Owner {
         } else {
             None
         };
+        // "Find backblaze in chrome": the browser's own tab search, no model.
+        let mut new_tab = None;
+        let text = match tab_command(&text).filter(|t| {
+            hands_free && taught.is_none() && !(t.implicit && fast_path(&text).is_some())
+        }) {
+            Some(tab) => {
+                let shown = format!("the {} tab", tab.query);
+                if tab.mode != TabMode::New {
+                    match Self::find_tab(&tab).await {
+                        Err(message) => {
+                            self.decline(reply, message);
+                            return;
+                        }
+                        Ok(true) => {
+                            self.answer(
+                                reply,
+                                format!("Here's {shown}."),
+                                CommandOutcome::Completed,
+                            );
+                            return;
+                        }
+                        Ok(false) if tab.mode == TabMode::Find => {
+                            let browser = browser_name(&tab.browser);
+                            self.answer(
+                                reply,
+                                format!(
+                                    "No {} tab in {browser}. Open one?\nChoices: Open a new {} tab in {browser}",
+                                    tab.query, tab.query
+                                ),
+                                CommandOutcome::Completed,
+                            );
+                            return;
+                        }
+                        Ok(false) => {}
+                    }
+                }
+                let text = format!("In {}, go to {}", tab.browser, tab.address());
+                new_tab = Some(tab);
+                text
+            }
+            None => text,
+        };
         let mut queued = None;
-        let instant = if let Some((name, m)) = taught {
+        let instant = if let Some(tab) = new_tab {
+            let key = |chord: &[&str]| {
+                Update::Ready(Action::Key {
+                    chord: chord.iter().map(|k| k.to_string()).collect(),
+                })
+            };
+            queued = Some(
+                [
+                    key(&["Ctrl", "t"]),
+                    Update::Ready(Action::Text(tab.address().to_string())),
+                    key(&["Enter"]),
+                ]
+                .into(),
+            );
+            fast_path(&format!("focus {}", tab.browser))
+        } else if let Some((name, m)) = taught {
             tracing::info!("Replaying \"{name}\" ({} steps)", m.steps.len());
             let mut steps = std::collections::VecDeque::from(m.steps);
             let first = steps.pop_front();
@@ -1006,6 +1063,29 @@ impl Owner {
 
     /// A command understood but not done ("nothing to undo"): tell the person, and
     /// answer the caller without an error, so the session carries on.
+    /// Whether a tab called `tab.query` is now in front (see native::find_tab).
+    async fn find_tab(tab: &TabCommand) -> Result<bool, String> {
+        #[cfg(target_os = "linux")]
+        {
+            let browser = browser_name(&tab.browser);
+            let Some((_, class)) = super::native::tab_browser(&tab.browser) else {
+                return Err("I can only search tabs in Chrome, Chromium or Brave.".into());
+            };
+            let query = tab.query.clone();
+            tracing::info!("Searching {browser} tabs ({} chars)", query.len());
+            tokio::task::spawn_blocking(move || super::native::find_tab(class, &query))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| format!("{browser} isn't open. Say open {browser} first."))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = tab;
+            Err("Tab search works on Linux only.".into())
+        }
+    }
+
     fn decline(&self, reply: Option<CommandReply>, message: String) {
         self.answer(reply, message, CommandOutcome::Failed);
     }
@@ -1984,6 +2064,7 @@ impl Owner {
                                     || fast_path_phrase(&text)
                                     || instant::named_click(&text).is_some()
                                     || browse(&text).is_some()
+                                    || tab_command(&text).is_some()
                                     || in_window(&text).is_some_and(|(words, _)| {
                                         type_into_parts(&text).is_some()
                                             || instant::parse(words).is_some()
@@ -2496,6 +2577,133 @@ fn fast_path(text: &str) -> Option<Update> {
     }
 }
 
+/// "Chrome" for "google chrome", "the browser" or no browser named.
+fn browser_name(browser: &str) -> &'static str {
+    match browser {
+        "chromium" => "Chromium",
+        "brave" => "Brave",
+        _ => "Chrome",
+    }
+}
+
+/// What a tab command asks for: find (ask before opening one), assert (open one
+/// when none is found) or a new tab outright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabMode {
+    Find,
+    Assert,
+    New,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TabCommand {
+    mode: TabMode,
+    /// What to search the tab titles for, lowercase: "backblaze".
+    query: String,
+    /// The browser named, lowercase; "chrome" when none was.
+    browser: String,
+    /// "Open gmail" with no tab or browser named: only when nothing else is called that.
+    implicit: bool,
+}
+
+/// Web apps that "open NAME" means a tab for, and the address of a new one.
+const WEB_APPS: &[(&str, &str)] = &[
+    ("gmail", "mail.google.com"),
+    ("google mail", "mail.google.com"),
+    ("google calendar", "calendar.google.com"),
+    ("google drive", "drive.google.com"),
+    ("google docs", "docs.google.com"),
+    ("youtube", "youtube.com"),
+];
+
+impl TabCommand {
+    /// What a new tab is opened on: a known web app's address, else the name
+    /// typed into the address bar (the browser completes or searches it).
+    fn address(&self) -> &str {
+        WEB_APPS
+            .iter()
+            .find(|(name, _)| *name == self.query)
+            .map_or(self.query.as_str(), |(_, address)| address)
+    }
+}
+
+/// "Find backblaze in chrome", "find the backblaze tab", "switch to the gmail tab"
+/// (find), "assert backblaze tab in chrome", "open gmail" (assert), "open a new
+/// backblaze tab in chrome" (new). Chromium-family browsers only: they have a
+/// tab search. Plain "find" stays find-on-page.
+fn tab_command(text: &str) -> Option<TabCommand> {
+    const BROWSERS: &[&str] = &[
+        "chrome",
+        "google chrome",
+        "chromium",
+        "brave",
+        "browser",
+        "web browser",
+    ];
+    let lower = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
+    let lower = lower.strip_prefix("please ").unwrap_or(&lower).trim();
+    if lower.len() > 60
+        || [" and ", " then ", ",", ";"]
+            .iter()
+            .any(|c| lower.contains(c))
+    {
+        return None;
+    }
+    let (rest, browser) = match lower.rsplit_once(" in ") {
+        Some((rest, b)) => {
+            let b = b.trim_start_matches("the ");
+            if !BROWSERS.contains(&b) {
+                return None;
+            }
+            (rest, Some(b))
+        }
+        None => (lower, None),
+    };
+    let (mode, name, implicit) = if let Some(q) = rest.strip_prefix("find ") {
+        (TabMode::Find, q, false)
+    } else if let Some(q) = ["switch to ", "go to "]
+        .iter()
+        .find_map(|v| rest.strip_prefix(v))
+    {
+        let q = q.trim_start_matches("the ");
+        q.ends_with(" tab").then_some(())?;
+        (TabMode::Find, q, false)
+    } else if let Some(q) = rest.strip_prefix("assert ") {
+        (TabMode::Assert, q, false)
+    } else if let Some(q) = ["open a new ", "open new "]
+        .iter()
+        .find_map(|v| rest.strip_prefix(v))
+    {
+        q.ends_with(" tab").then_some(())?;
+        (TabMode::New, q, false)
+    } else {
+        let q = rest.strip_prefix("open ")?.trim_start_matches("the ");
+        let known = WEB_APPS.iter().any(|(n, _)| *n == q);
+        (known || q.ends_with(" tab")).then_some(())?;
+        (
+            TabMode::Assert,
+            q,
+            browser.is_none() && !q.ends_with(" tab"),
+        )
+    };
+    let tabbed = name.ends_with(" tab");
+    // "find backblaze" alone is not about tabs.
+    if mode == TabMode::Find && !tabbed && browser.is_none() {
+        return None;
+    }
+    let query = name
+        .trim_start_matches("the ")
+        .trim_end_matches(" tab")
+        .trim()
+        .to_string();
+    (!query.is_empty() && query.split_whitespace().count() <= 4).then(|| TabCommand {
+        mode,
+        query,
+        browser: browser.unwrap_or("chrome").to_string(),
+        implicit,
+    })
+}
+
 /// "Type hello world in the terminal": bring that window forward, then type the
 /// words. Only when the last words name an open window; "dictate …" stays literal.
 fn type_into(text: &str) -> Option<(Update, Update)> {
@@ -2555,6 +2763,7 @@ fn taken(name: &str) -> bool {
     instant::parse(name).is_some()
         || instant::deictic(name).is_some()
         || fast_path_phrase(name)
+        || tab_command(name).is_some()
         || super::super::undo::is_undo(name)
         || matches!(
             name,
@@ -2862,5 +3071,64 @@ mod type_into_tests {
         ] {
             assert_eq!(type_into_parts(said), parts, "{said}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::{TabMode, tab_command};
+
+    #[test]
+    fn tab_phrases_name_the_tab_the_browser_and_what_to_do_when_it_is_missing() {
+        let got = |t: &str| tab_command(t).map(|c| (c.mode, c.query, c.browser, c.implicit));
+        let tab = |m, q: &str, b: &str, i| Some((m, q.to_string(), b.to_string(), i));
+        assert_eq!(
+            got("Find backblaze in Chrome."),
+            tab(TabMode::Find, "backblaze", "chrome", false)
+        );
+        assert_eq!(
+            got("find the backblaze tab"),
+            tab(TabMode::Find, "backblaze", "chrome", false)
+        );
+        assert_eq!(
+            got("switch to the gmail tab"),
+            tab(TabMode::Find, "gmail", "chrome", false)
+        );
+        assert_eq!(
+            got("assert backblaze tab in chrome"),
+            tab(TabMode::Assert, "backblaze", "chrome", false)
+        );
+        assert_eq!(
+            got("Open Gmail"),
+            tab(TabMode::Assert, "gmail", "chrome", true)
+        );
+        assert_eq!(
+            got("open gmail in brave"),
+            tab(TabMode::Assert, "gmail", "brave", false)
+        );
+        assert_eq!(
+            got("Open a new backblaze tab in Chrome"),
+            tab(TabMode::New, "backblaze", "chrome", false)
+        );
+        // Find on the page, other apps, Firefox (no tab search) and other "open"s are not tab commands.
+        for other in [
+            "find",
+            "find backblaze",
+            "open files",
+            "open the budget file",
+            "find backblaze in firefox",
+            "open backblaze",
+            "find gmail in chrome and then reply",
+        ] {
+            assert_eq!(got(other), None, "{other}");
+        }
+        assert_eq!(
+            tab_command("open gmail").unwrap().address(),
+            "mail.google.com"
+        );
+        assert_eq!(
+            tab_command("assert backblaze tab").unwrap().address(),
+            "backblaze"
+        );
     }
 }

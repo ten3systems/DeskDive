@@ -304,6 +304,70 @@ fn fast_resolve(
     (launch && installed(name)).then(|| ("launch_app", name.to_string()))
 }
 
+/// The X window class of a Chromium-family browser the person named, or None.
+#[cfg(target_os = "linux")]
+pub(super) fn tab_browser(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "chrome" | "google chrome" | "browser" | "web browser" => Some(("Chrome", "google-chrome")),
+        "chromium" => Some(("Chromium", "chromium")),
+        "brave" => Some(("Brave", "brave-browser")),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn xdo(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("xdotool")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Bring the tab named `query` forward with the browser's own tab search
+/// (Ctrl+Shift+A, the name, Enter): it searches every window's tabs, and
+/// recently closed ones. Some(true) when a tab came forward (the front window or
+/// its title changed) or the tab in front already has the name; Some(false) when
+/// nothing matched (the search is closed again); None when the browser isn't open.
+/// Blocking: about two seconds.
+#[cfg(target_os = "linux")]
+pub(super) fn find_tab(class: &str, query: &str) -> Option<bool> {
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let front = || {
+        let id = xdo(&["getactivewindow"])?;
+        let title = xdo(&["getwindowname", &id])?;
+        Some((id, title))
+    };
+    let ids = xdo(&["search", "--onlyvisible", "--class", class])?;
+    let ids: Vec<&str> = ids.lines().collect();
+    let current = front();
+    let id = match &current {
+        Some((id, _)) if ids.contains(&id.as_str()) => id.clone(),
+        _ => ids.last()?.to_string(),
+    };
+    xdo(&["windowactivate", "--sync", &id])?;
+    pause(200);
+    let before = front()?;
+    if before.1.to_lowercase().contains(query) {
+        return Some(true);
+    }
+    xdo(&["key", "ctrl+shift+a"])?;
+    pause(800);
+    xdo(&["type", "--delay", "20", query])?;
+    pause(600);
+    xdo(&["key", "Return"])?;
+    pause(800);
+    if front().is_some_and(|now| now != before) {
+        return Some(true);
+    }
+    xdo(&["key", "Escape"]);
+    Some(false)
+}
+
 /// "Open firefox", "switch to the terminal", "go to example.com": done directly,
 /// without the planner, when the name matches an open window, an installed app
 /// or a web address. Anything else (or anything longer) goes to the planner.

@@ -454,13 +454,12 @@ pub(super) fn split_choices(text: &str) -> (String, Vec<String>) {
         .map(|o| o.chars().take(60).collect())
         .take(5)
         .collect();
-    if options.len() < 2 {
+    let question = text[..at].trim().trim_end_matches('*').trim();
+    // One option only after a yes/no question: "No gmail tab. Open one? Choices: Open a new gmail tab".
+    if options.len() < 2 && !(options.len() == 1 && question.ends_with('?')) {
         return (text.to_owned(), Vec::new());
     }
-    (
-        text[..at].trim().trim_end_matches('*').trim().to_owned(),
-        options,
-    )
+    (question.to_owned(), options)
 }
 
 /// Run until the perception client stops.
@@ -650,6 +649,12 @@ mod tests {
         );
         let (text, options) = split_choices("Close it? choices: Save first|Close without saving");
         assert_eq!((text.as_str(), options.len()), ("Close it?", 2));
+        let (text, options) =
+            split_choices("No gmail tab. Open one? Choices: Open a new gmail tab");
+        assert_eq!(
+            (text.as_str(), options.len()),
+            ("No gmail tab. Open one?", 1)
+        );
         for plain in ["No choices: here", "Done.", "Pick one. Choices: only one"] {
             assert_eq!(split_choices(plain), (plain.to_owned(), vec![]));
         }
