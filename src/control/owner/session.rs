@@ -229,6 +229,13 @@ impl Owner {
         let _ = self.events.send(SessionEvent::Error(error.to_string()));
     }
 
+    /// For a task that failed on its own (a planner error, a timeout, a step
+    /// that didn't work): hands-free, that ends the task and keeps listening.
+    pub(super) async fn fail_task(&mut self, error: impl std::fmt::Display) {
+        self.soft_pause = true;
+        self.pause_with_error(error).await;
+    }
+
     pub(super) async fn pause_with_error(&mut self, error: impl std::fmt::Display) {
         self.report_error(error);
         self.record_outcome(CommandOutcome::Failed);
@@ -272,11 +279,14 @@ impl Owner {
         cause: ControlError,
     ) -> Result<(), ControlError> {
         // Hands-free, a pause closes the microphone until Carry on is picked with
-        // the eyes. So only a pause the person asked for is one; any other (a
-        // planner error, an expired card, a step that kept failing) ends the task
-        // and keeps listening.
-        let soft = crate::hands_free() && state == Paused && !self.asked_pause;
-        self.asked_pause = false;
+        // the eyes. A task that failed on its own (`fail_task`) ends and keeps
+        // listening instead. A pause the person asked for, and every safety
+        // pause (stricter mode, no input monitor, spending limit, inputs that
+        // could not be released, a withdrawn review), stays a pause.
+        let soft = std::mem::take(&mut self.soft_pause)
+            && crate::hands_free()
+            && state == Paused
+            && self.status.state != Terminated;
         let state = if soft { Ready } else { state };
         if matches!(state, Paused | Terminated | Editing) {
             self.authority.revoke();

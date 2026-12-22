@@ -128,7 +128,7 @@ pub(super) struct Owner {
     instant_turn: bool,
     /// Hands-free: the next pause is one the person asked for (Escape, the Pause
     /// petal, the lock screen), so it really pauses. Any other only ends the task.
-    asked_pause: bool,
+    soft_pause: bool,
     command_origin: Option<CommandOrigin>,
     command_acted: bool,
     turn_outcome: CommandOutcome,
@@ -240,7 +240,7 @@ impl Owner {
             has_partial: false,
             review_observation: None,
             instant_turn: false,
-            asked_pause: false,
+            soft_pause: false,
             command_origin: None,
             command_acted: false,
             turn_outcome: CommandOutcome::Completed,
@@ -332,7 +332,7 @@ impl Owner {
                         let _ = self.cancel_task().await;
                         continue;
                     }
-                    self.pause_with_error(if has_pending {
+                    self.fail_task(if has_pending {
                         "Confirmation expired. The action was cancelled.".into()
                     } else {
                         ModelError::DeadlineExceeded.to_string()
@@ -388,7 +388,7 @@ impl Owner {
                     }
                     TurnWork::Playback(Err(error)) => {
                         self.clear_playback();
-                        self.pause_with_error(error).await;
+                        self.fail_task(error).await;
                     }
                     TurnWork::Job(work, completion) => {
                         let work = *work;
@@ -594,7 +594,6 @@ impl Owner {
                 let result = if self.status.state == Terminated {
                     Err(ControlError::Blocked(Terminated))
                 } else {
-                    self.asked_pause = true;
                     self.interrupt(Paused).await
                 };
                 let _ = reply.send(result);
@@ -737,7 +736,6 @@ impl Owner {
                 }
                 self.last_escape = Some(event);
                 if !matches!(self.status.state, Paused | Terminated) {
-                    self.asked_pause = true;
                     let _ = self.interrupt(Paused).await;
                 }
                 return;
@@ -841,7 +839,6 @@ impl Owner {
             }
             Pause => {
                 if self.status.state != Terminated {
-                    self.asked_pause = true;
                     let _ = self.interrupt(Paused).await;
                 }
             }
@@ -942,7 +939,7 @@ impl Owner {
                     }
                 }
                 if let Err(error) = &result {
-                    self.pause_with_error(error).await;
+                    self.fail_task(error).await;
                 }
                 let result = if result.is_ok() && self.spending_limit_reached() {
                     let error = ControlError::InvalidRequest("Session spending limit reached".into());
@@ -1022,7 +1019,7 @@ impl Owner {
                     && !(crate::hands_free()
                         && matches!(error, ControlError::Model(ModelError::Protocol(_))))
                 {
-                    self.pause_with_error(error).await;
+                    self.fail_task(error).await;
                 }
                 // A tool has one response, delivered after review. Retain only
                 // the counts until then. A local submitter gets the pause now.
@@ -1056,7 +1053,7 @@ impl Owner {
                     if matches!(result, Ok(ResultMsg::AppliedUnverified { .. } | ResultMsg::Verified(Evidence { verdict: Verdict::Uncertain { .. }, .. }))) {
                         self.record_outcome(CommandOutcome::AppliedUnverified);
                     }
-                    self.pause_with_error(reason).await;
+                    self.fail_task(reason).await;
                 } else if result.is_err() && let Err(error) = self.desktop.release_all_inputs().await {
                     self.pause_with_error(error).await;
                 }

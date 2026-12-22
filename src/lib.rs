@@ -58,6 +58,16 @@ pub(crate) fn picked_choice(text: &str) {
 pub(crate) fn planner_choice(command: &str) -> bool {
     CHOICES.lock().unwrap().1.as_deref() == Some(choice_key(command).as_str())
 }
+#[cfg(test)]
+#[test]
+fn only_a_planner_written_choice_is_marked() {
+    own_choices("No zebra tab in Chrome. Open one? Choices: Open a new zebra tab in Chrome");
+    picked_choice("Open a new zebra tab in Chrome");
+    assert!(!planner_choice("open a new zebra tab in chrome."));
+    picked_choice("Yes, delete and save");
+    assert!(planner_choice("yes, delete and save."));
+    assert!(!planner_choice("delete all the text"));
+}
 #[cfg(target_os = "linux")]
 pub mod session;
 pub mod telemetry;

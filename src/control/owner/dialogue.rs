@@ -1583,7 +1583,7 @@ impl Owner {
             self.stop_playback().await;
             self.report_error(error);
         } else {
-            self.pause_with_error(error).await;
+            self.fail_task(error).await;
         }
     }
 
@@ -1604,6 +1604,7 @@ impl Owner {
                             line!()
                         );
                     }
+                    self.soft_pause = true;
                     let _ = self
                         .interrupt_with(Paused, ModelError::Cancelled.into())
                         .await;
