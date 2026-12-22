@@ -537,7 +537,7 @@ def main(argv: list[str] | None = None) -> None:
         if mic and ev.state == Gate.CLOSED and ev.prev in (Gate.OPEN, Gate.HOLD):
             p = mic.end_utterance(a.utt_dir)
             if p:
-                bus.emit("utterance", path=str(p))
+                bus.emit("utterance", path=str(p), **mic.last)
                 if menu and menu.paused:  # DeskDive isn't listening: without this it just looks broken
                     bus.emit("say", text="I'm paused, so I didn't take that. Look at the dot and pick Carry on.")
         if mic and ev.state == Gate.CLOSED and ev.prev == Gate.ARMED:
@@ -654,7 +654,8 @@ def main(argv: list[str] | None = None) -> None:
                     started, ended = fix.push(s)
                     if ended:
                         bus.emit("fixation_end", x=round(ended.x), y=round(ended.y), ms=ended.duration_ms)
-                        read = reader.fixation(now, ended.x, ended.y, looked_at) if reader else None
+                        in_dot = activation.contains(ended.x, ended.y)  # looking at the dot is not reading
+                        read = reader.fixation(now, ended.x, ended.y, None if in_dot else looked_at) if reader else None
                         if read and not menu.is_open:
                             on_read(*read)
                     if watch and menu.asking and ended:
@@ -728,7 +729,7 @@ def main(argv: list[str] | None = None) -> None:
             if gate.releasing:  # don't drop an utterance that was still open at exit
                 p = mic.end_utterance(a.utt_dir)
                 if p:
-                    bus.emit("utterance", path=str(p), truncated=True)
+                    bus.emit("utterance", path=str(p), truncated=True, **mic.last)
         bus.close()
         if a.preview:
             import cv2

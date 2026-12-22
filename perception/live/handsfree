@@ -11,7 +11,7 @@ HERE=$(dirname "$(readlink -f "$0")"); P=$(dirname "$HERE"); DD=$(dirname "$P")
 RUN=${XDG_RUNTIME_DIR:-/tmp}; PIDF=$RUN/ddperc-live.pgid; SOCK=$RUN/deskdive-perception.sock SCREENF=$RUN/ddperc-live.screen
 DDPERC=$P/.venv/bin/ddperc SCREEN=5120x1440 TRACKER_AREA="" CALIBRATION=$HOME/.config/ddperc/calibration-tobii4c.bin CORRECTION=$HOME/.config/ddperc/gaze-corr.json
 TOBIIFREE_DIR="" TSX="" WORKDIR=$HOME VLX_MODEL="" MODELS=/models BRAIN_TPS=2500 CONFIG=$HOME/.config/deskdive/deskdive.toml
-TRACE=1 KEEP=10  # TRACE=0 in live.env: logs keep lengths only, not what was said; KEEP: how many sessions' logs to keep
+TRACE=1 KEEP=10  # TRACE=0 in live.env: logs keep lengths only, not what was said or the voice clips; KEEP: how many sessions' logs to keep
 LIVE_ENV=${LIVE_ENV:-$HOME/.config/ddperc/live.env}
 [ -f "$LIVE_ENV" ] && . "$LIVE_ENV"
 export TOBIIFREE_DIR
@@ -131,7 +131,7 @@ ls -1d "$ALL"/*/ 2>/dev/null | head -n -"$KEEP" | xargs -r rm -rf
 [ "$TRACE" = 0 ] || export DESKDIVE_PERCEPTION_TRACE=1
 [ -z "${WEB_APPS:-}" ] || export DESKDIVE_PERCEPTION_WEB_APPS=$WEB_APPS
 stamp() { gawk '{ print strftime("%H:%M:%S"), $0; fflush() }'; }
-trap 'trap - EXIT HUP INT TERM; rm -rf "$L"; rm -f "$PIDF"; kill -- -$$ 2>/dev/null' EXIT HUP INT TERM
+trap 'trap - EXIT HUP INT TERM; [ "$TRACE" = 0 ] || cp -r "$L/utt" "$S/" 2>/dev/null; rm -rf "$L"; rm -f "$PIDF"; kill -- -$$ 2>/dev/null' EXIT HUP INT TERM
 if [ "${1:-start}" = start ]; then
   say "Starting the local models"; models_up || exit 1
   if decider; then CFG=$(live_config 1); else say "The small risk checker isn't running, so the planner judges risk itself"; CFG=$(live_config 0); fi
@@ -145,7 +145,7 @@ if [ -n "$TOBIIFREE_DIR" ]; then
   gaze=(--gaze tobiifree --gaze-correction "$CORRECTION")
 fi
 $DDPERC --echo --hands --screen "$SCREEN" "${gaze[@]}" --utt-dir "$L/utt" 2> >(stamp >"$S/ddperc.log") \
-  > >(tee "$L/ev" | grep --line-buffered -vE '"type": "(gaze|face|fixation|fixation_end|heartbeat|dwell_progress|menu_hover)"' | stamp >"$S/events.jsonl") &
+  > >(tee "$L/ev" | grep --line-buffered -vE '"type": ?"(gaze|face|fixation|heartbeat|dwell_progress|menu_hover)"' | stamp >"$S/events.jsonl") &
 D=$!
 PYTHONPATH=$P /usr/bin/python3 -m ddperc.overlay 2>"$L/overlay" &
 for _ in $(seq 20); do [ -S "$SOCK" ] && break; kill -0 $D 2>/dev/null || break; sleep 0.5; done

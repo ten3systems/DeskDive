@@ -52,7 +52,7 @@ class IntentConfig:
     mouth_idle_close_ms: int = 900  # OPEN/HOLD with a still mouth for this long -> CLOSED
     # Held-audio check after VAD fires: real phrases peaked at jawOpen 0.10-0.40
     # within 700 ms, the two false opens (head turns) at 0.02. verify_ms=0 disables.
-    verify_jaw: float = 0.08  # sweep on TURBO mic-215843 + mic-220524: 0.07-0.09 -> 0 false, 8/8 phrases
+    verify_jaw: float = 0.07  # sweep on TURBO mic-215843 + mic-220524: 0.07-0.09 -> 0 false, 8/8 phrases; 0.06 -> 1 false. Live 12-22: real phrases were dropped at 0.07-0.08
     verify_ms: int = 700
     # The mouth opens a little before the sound: count the jaw from this long before
     # the voice was heard too, or a short phrase said mostly on its first syllable is dropped.

@@ -31,6 +31,11 @@ class ReadingConfig:
     scroll_below: float = 0.6    # of the window's height
     scroll_every_ms: int = 600
     idle_off_ms: int = 120_000   # no line read for this long switches the mode off
+    # Once you switched the mode on yourself, lingering near the bottom of a window
+    # scrolls it too: tables, code and short lines don't look like lines of prose.
+    low_below: float = 0.72      # of the window's height
+    low_fixations: int = 3       # in a row down there
+    low_within_ms: int = 2500
 
 
 @dataclass
@@ -53,6 +58,7 @@ class Reader:
         self._quiet_until: dict[str, float] = {}  # windows not to offer in for now
         self._last_scroll = -10**9
         self._last_line = 0
+        self._low: list[int] = []  # times of the fixations in a row near the bottom
 
     def switch(self, on: bool, t_ms: int, window_id: Optional[str] = None) -> None:
         self.on, self.window_id, self._last_line = on, window_id if on else None, t_ms
@@ -70,6 +76,9 @@ class Reader:
     def fixation(self, t_ms: int, x: float, y: float, window: Optional[WindowInfo]) -> Optional[tuple[str, Line]]:
         """Feed one finished fixation. Returns ("offer", line) or ("scroll", line) when it's time for one."""
         line = self._line_ended_by(t_ms, x, y, window)
+        low = self._lingering_low(t_ms, x, y, window)
+        if low:
+            return "scroll", low
         if line is None or not line.window.focused:
             return None
         w, c = line.window, self.cfg
@@ -84,6 +93,20 @@ class Reader:
         if line.count >= c.offer_lines and t_ms >= self._quiet_until.get(w.id, 0):
             return "offer", line
         return None
+
+    def _lingering_low(self, t_ms: int, x: float, y: float, window: Optional[WindowInfo]) -> Optional[Line]:
+        c = self.cfg
+        if not (self.on and window and self.window_id in (None, window.id) and window.contains(x, y)
+                and y > window.y + c.low_below * window.h):
+            self._low = []
+            return None
+        self._low = [t for t in self._low if t_ms - t < c.low_within_ms] + [t_ms]
+        if len(self._low) < c.low_fixations or t_ms - self._last_scroll < c.scroll_every_ms:
+            return None
+        self._last_scroll = self._last_line = t_ms
+        self._low = self._low[-1:]  # the text moves up; keep going only while you stay down here
+        self._lines.clear()
+        return Line(t_ms, x - 150, x + 150, y, window)
 
     def _line_ended_by(self, t_ms: int, x: float, y: float, window: Optional[WindowInfo]) -> Optional[Line]:
         c, run = self.cfg, self._run

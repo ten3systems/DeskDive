@@ -750,3 +750,18 @@ def test_never_mind_closes_a_choice_page_and_nothing_is_sent():
     assert m.choice_anchor == m.anchor  # no gaze known: around the dot
     out = m.click("choice:never", 10)
     assert [e.type for e in out] == ["menu_close"] and not m.is_open
+
+
+def test_reading_mode_scrolls_when_you_linger_low_in_a_window_once_switched_on():
+    from ddperc.reading import Reader
+    from ddperc.windows import WindowInfo
+    w = WindowInfo("0x1", "app", "t", 0, 0, 1000, 1000, focused=False)
+    r = Reader()
+    low = [(0, 300, 900), (300, 700, 910), (600, 200, 920)]  # wide hops, as in a table
+    assert not any(r.fixation(t, x, y, w) for t, x, y in low)  # mode is off
+    r.switch(True, 1000)
+    got = [r.fixation(1000 + t, x, y, w) for t, x, y in low]
+    assert got[:2] == [None, None] and got[2][0] == "scroll"
+    assert r.fixation(1700, 300, 300, w) is None  # looked up: starts over
+    assert r.fixation(1900, 300, 900, w) is None
+    assert r.fixation(2100, 300, 900, None) is None  # the dot, or no window

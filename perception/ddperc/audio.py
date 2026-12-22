@@ -50,6 +50,7 @@ class Mic:
         self._ring: deque[bytes] = deque(maxlen=max(1, preroll_ms // FRAME_MS))
         self._utt: Optional[list[bytes]] = None
         self.frames: list[tuple[int, bytes]] = []  # what the last poll drained, for listening to clicks
+        self.last: dict = {}  # length and loudness of the last utterance released
         self._stream = sd.RawInputStream(
             samplerate=RATE, blocksize=FRAME_SAMPLES, channels=1, dtype="int16", device=device, callback=self._cb
         )
@@ -100,6 +101,12 @@ class Mic:
         if self._utt is None:
             return None
         frames, self._utt = self._utt, None
+        # How long and how loud, in the units DeskDive's own speech detector uses
+        # (RMS of a short block; it needs about 480 to start a clip).
+        import array
+        rms = [(sum(v * v for v in array.array("h", f)) / max(1, len(f) // 2)) ** 0.5 for f in frames]
+        self.last = {"ms": len(frames) * FRAME_MS, "loud": round(max(rms, default=0)),
+                     "loud_frames": sum(r >= 480 for r in rms)}
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f"utt-{time.strftime('%Y%m%d-%H%M%S')}.wav"
         with wave.open(str(path), "wb") as w:
