@@ -127,6 +127,8 @@ pub(super) fn log_window(text: &str) -> Option<bool> {
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .filter(|w| !matches!(w.as_str(), "the" | "please" | "window" | "panel" | "me" | "up"))
+        // "Show the log" has been heard as "show the vlog".
+        .map(|w| if w == "vlog" || w == "logs" { "log".to_owned() } else { w })
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -146,6 +148,7 @@ fn the_session_log_is_shown_and_hidden_by_name() {
     assert_eq!(log_window("Hide the chat history"), Some(false));
     assert_eq!(log_window("close the window"), None);
     assert_eq!(log_window("show my history"), None);
+    assert_eq!(log_window("Show the vlog."), Some(true));
     assert_eq!(log_window("open the history"), None);
     assert_eq!(log_window("show me the log file in the terminal"), None);
 }
