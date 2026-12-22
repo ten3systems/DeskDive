@@ -242,10 +242,25 @@ impl Codec for Protocol {
             payload["model"] = json!(model);
         }
         if !epoch.prefix.is_empty() {
+            // A small local planner sometimes offers the old choices in its notes
+            // again, so they are left out of what it is shown.
+            let prefix = if crate::hands_free() {
+                epoch
+                    .prefix
+                    .lines()
+                    .map(|line| {
+                        let cut = line.to_ascii_lowercase().find("choices:");
+                        cut.map_or(line, |at| &line[..at]).trim_end()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                epoch.prefix.to_string()
+            };
             payload["messages"]
                 .as_array_mut()
                 .unwrap()
-                .insert(0, json!({"role":"user","content":epoch.prefix}));
+                .insert(0, json!({"role":"user","content":prefix}));
         }
         let path = match self {
             Self::Anthropic => {

@@ -54,6 +54,9 @@ class IntentConfig:
     # within 700 ms, the two false opens (head turns) at 0.02. verify_ms=0 disables.
     verify_jaw: float = 0.08  # sweep on TURBO mic-215843 + mic-220524: 0.07-0.09 -> 0 false, 8/8 phrases
     verify_ms: int = 700
+    # The mouth opens a little before the sound: count the jaw from this long before
+    # the voice was heard too, or a short phrase said mostly on its first syllable is dropped.
+    verify_pre_ms: int = 400
     dictate_wait_ms: int = 5000  # one-shot dictation closes if no speech starts by then
     face_gone_ms: int = 1000  # face missing this long before dictation stops checking the mouth
     dictate_max_ms: int = 30000  # hard cap on one dictation, whatever is audible
@@ -121,6 +124,7 @@ class MicGate:
         self._last_mouth_ms = -10**9
         self.motion = 0.0
         self._verify_peak_jaw = 0.0
+        self._jaw_trail: list[tuple[int, float]] = []  # (t_ms, jawOpen) of the last verify_pre_ms
 
     def _to(self, t: int, s: Gate, reason: str) -> GateEvent:
         if s == Gate.CLOSED:
@@ -229,6 +233,9 @@ class MicGate:
         capped = self._dictate_capped(f.t_ms)
         if capped:
             return capped
+        if f.present:
+            self._jaw_trail = [(t, j) for t, j in self._jaw_trail if f.t_ms - t <= self.cfg.verify_pre_ms]
+            self._jaw_trail.append((f.t_ms, f.blend.get("jawOpen", 0.0)))
         if self.state == Gate.VERIFY and f.present and f.t_ms >= self._since_ms:
             self._verify_peak_jaw = max(self._verify_peak_jaw, f.blend.get("jawOpen", 0.0))
         s = intent_score(f, self._prev_jaw, self.cfg)
@@ -276,7 +283,7 @@ class MicGate:
             if mine:
                 if self.cfg.verify_ms <= 0:
                     return self._to(t_ms, Gate.OPEN, "vad")
-                self._verify_peak_jaw = 0.0
+                self._verify_peak_jaw = max((j for t, j in self._jaw_trail if t_ms - t <= self.cfg.verify_pre_ms), default=0.0)
                 return self._to(t_ms, Gate.VERIFY, "vad")
             if t_ms - self._since_ms > self.cfg.armed_timeout_ms:
                 return self._to(t_ms, Gate.CLOSED, "armed_timeout")

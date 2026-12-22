@@ -328,14 +328,28 @@ fn xdo(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Bring the tab named `query` forward with the browser's own tab search
-/// (Ctrl+Shift+A, the name, Enter): it searches every window's tabs, and
-/// recently closed ones. Some(true) when a tab came forward (the front window or
-/// its title changed) or the tab in front already has the name; Some(false) when
-/// nothing matched (the search is closed again); None when the browser isn't open.
-/// Blocking: about two seconds.
+/// The strip of a window where the browser draws its tab search, as raw pixels.
 #[cfg(target_os = "linux")]
-pub(super) fn find_tab(class: &str, query: &str) -> Option<bool> {
+fn tab_search_strip(id: &str) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("import")
+        .args(["-window", id, "-crop", "100%x180+0+40", "-depth", "8", "rgb:-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+}
+
+/// Bring a tab forward with the browser's own tab search (Ctrl+Shift+A, the
+/// words, Enter): it searches the titles and addresses of every window's tabs,
+/// and recently closed ones. Each of `queries` is tried in turn: a web app's
+/// address first ("mail.google.com"), since its title may not hold its name
+/// ("Inbox - you@work - Work Mail"), then the name. Some(true) when a tab came
+/// forward or the one in front already matches; Some(false) when nothing matched
+/// (the search is closed again); None when the browser isn't open.
+/// Blocking: about two seconds a query.
+#[cfg(target_os = "linux")]
+pub(super) fn find_tab(class: &str, queries: &[String]) -> Option<bool> {
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
     let front = || {
         let id = xdo(&["getactivewindow"])?;
@@ -352,19 +366,32 @@ pub(super) fn find_tab(class: &str, query: &str) -> Option<bool> {
     xdo(&["windowactivate", "--sync", &id])?;
     pause(200);
     let before = front()?;
-    if before.1.to_lowercase().contains(query) {
+    let title = before.1.to_lowercase();
+    if queries.iter().any(|q| title.contains(q.as_str())) {
         return Some(true);
     }
-    xdo(&["key", "ctrl+shift+a"])?;
-    pause(800);
-    xdo(&["type", "--delay", "20", query])?;
-    pause(600);
-    xdo(&["key", "Return"])?;
-    pause(800);
-    if front().is_some_and(|now| now != before) {
-        return Some(true);
+    for query in queries {
+        xdo(&["key", "ctrl+shift+a"])?;
+        pause(800);
+        xdo(&["type", "--delay", "20", query])?;
+        pause(600);
+        xdo(&["key", "Return"])?;
+        pause(800);
+        if front().is_some_and(|now| now != before) {
+            return Some(true);
+        }
+        // Same window, same title: either nothing matched and the search is still
+        // open, or the match is the tab already in front and Enter closed it.
+        // Escape changes the picture only in the first case.
+        let open = tab_search_strip(&before.0);
+        xdo(&["key", "Escape"]);
+        pause(400);
+        if let (Some(open), Some(closed)) = (open, tab_search_strip(&before.0))
+            && open == closed
+        {
+            return Some(true);
+        }
     }
-    xdo(&["key", "Escape"]);
     Some(false)
 }
 

@@ -271,6 +271,13 @@ impl Owner {
         state: SessionState,
         cause: ControlError,
     ) -> Result<(), ControlError> {
+        // Hands-free, a pause closes the microphone until Carry on is picked with
+        // the eyes. So only a pause the person asked for is one; any other (a
+        // planner error, an expired card, a step that kept failing) ends the task
+        // and keeps listening.
+        let soft = crate::hands_free() && state == Paused && !self.asked_pause;
+        self.asked_pause = false;
+        let state = if soft { Ready } else { state };
         if matches!(state, Paused | Terminated | Editing) {
             self.authority.revoke();
             self.voice_grant = None;
@@ -301,10 +308,17 @@ impl Owner {
             CommandOutcome::Cancelled
         });
         if drained.is_err() && state != Terminated {
+            if crate::hands_free() {
+                tracing::warn!("Could not let go of the desktop cleanly, so this is a real pause");
+            }
             if self.authority.is_active() {
                 self.authority.revoke();
             }
             self.status.state = Paused;
+        }
+        if soft && self.status.state == Ready {
+            tracing::info!("Ended the task instead of pausing: still listening");
+            self.listen();
         }
         self.finish_command();
         // A replacement command draws Running in its cancellable capture job.

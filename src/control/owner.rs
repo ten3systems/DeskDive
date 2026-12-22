@@ -126,6 +126,9 @@ pub(super) struct Owner {
     has_partial: bool,
     review_observation: Option<u64>,
     instant_turn: bool,
+    /// Hands-free: the next pause is one the person asked for (Escape, the Pause
+    /// petal, the lock screen), so it really pauses. Any other only ends the task.
+    asked_pause: bool,
     command_origin: Option<CommandOrigin>,
     command_acted: bool,
     turn_outcome: CommandOutcome,
@@ -237,6 +240,7 @@ impl Owner {
             has_partial: false,
             review_observation: None,
             instant_turn: false,
+            asked_pause: false,
             command_origin: None,
             command_acted: false,
             turn_outcome: CommandOutcome::Completed,
@@ -590,6 +594,7 @@ impl Owner {
                 let result = if self.status.state == Terminated {
                     Err(ControlError::Blocked(Terminated))
                 } else {
+                    self.asked_pause = true;
                     self.interrupt(Paused).await
                 };
                 let _ = reply.send(result);
@@ -646,6 +651,14 @@ impl Owner {
     ) {
         match event {
             OverlayEvent::StopClicked => {
+                // Hands-free, the pill's Stop does what the menu's Stop does: it
+                // ends the task. Stopped for good would also close the microphone,
+                // and a click DeskDive itself made can land on the pill.
+                if crate::hands_free() {
+                    tracing::info!("Stop clicked on the pill while {:?}", self.status.state);
+                    let _ = self.cancel_task().await;
+                    return;
+                }
                 let _ = self.interrupt(Terminated).await;
             }
             OverlayEvent::BeginEdit => {
@@ -724,6 +737,7 @@ impl Owner {
                 }
                 self.last_escape = Some(event);
                 if !matches!(self.status.state, Paused | Terminated) {
+                    self.asked_pause = true;
                     let _ = self.interrupt(Paused).await;
                 }
                 return;
@@ -764,6 +778,30 @@ impl Owner {
             InputKind::Scroll { delta } => delta != 0,
         };
         if takeover && (running || self.status.state == Reviewing) {
+            if crate::hands_free() {
+                // Your own mouse or keyboard stops what is running, at once, but
+                // a pause would also close the microphone: one touch of the mouse
+                // during a scroll and nothing you say is heard until Carry on.
+                // Escape still pauses.
+                let task = self.status.state == Reviewing
+                    || (self.status.state == Running && !self.instant_turn);
+                tracing::info!(
+                    "Your own input while {:?}: stopping what was running, still listening",
+                    self.status.state
+                );
+                if matches!(self.status.state, Running | Reviewing) || self.job.is_some() {
+                    if self.interrupt(Ready).await.is_ok() {
+                        self.listen();
+                        let _ = self.present().await;
+                    }
+                    if task {
+                        let _ = self.events.send(SessionEvent::Text(
+                            "You took over, so I stopped. Still listening.\n".into(),
+                        ));
+                    }
+                }
+                return;
+            }
             let _ = self.interrupt(Paused).await;
         }
     }
@@ -803,6 +841,7 @@ impl Owner {
             }
             Pause => {
                 if self.status.state != Terminated {
+                    self.asked_pause = true;
                     let _ = self.interrupt(Paused).await;
                 }
             }
@@ -1353,7 +1392,8 @@ impl Owner {
             // never an outside (MCP) caller's request.
             asked: (reply.caller.is_none() && crate::hands_free())
                 .then(|| self.hud_command.clone())
-                .flatten(),
+                .flatten()
+                .filter(|command| !crate::planner_choice(command)),
         };
         let mut work = self.work_for(&reply);
         self.job = Some(Box::pin(async move {

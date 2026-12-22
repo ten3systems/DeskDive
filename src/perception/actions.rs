@@ -372,6 +372,7 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(300));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut said, mut fresh, mut shown) = (String::new(), false, None);
+        let mut held = None; // the turn whose "Choices:" are being held back
         loop {
             let msg = tokio::select! {
                 event = events.recv() => {
@@ -409,18 +410,41 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
                     } else if status.state == SessionState::Running
                         && said.to_ascii_lowercase().contains("choices:")
                     {
-                        continue; // the options may still be coming in
+                        // The options may still be coming in. But if a new turn has
+                        // started since, they belong to one that was cut off: an old
+                        // question must not come back glued to the next answer.
+                        if *held.get_or_insert(status.generation_id) != status.generation_id {
+                            tracing::info!("Dropped the choices of a turn that was cut off");
+                            said.clear();
+                            held = None;
+                        }
+                        continue;
                     } else {
-                        let words: Vec<_> = said.split_whitespace().collect();
+                        held = None;
+                        // The options end with their line: whatever was said after
+                        // them (an error, the next answer) is not part of the last one.
+                        let (mut answer, mut after) = (said.as_str(), "");
+                        if let Some(at) = said.to_ascii_lowercase().rfind("choices:")
+                            && let Some(end) = said[at..].find('\n')
+                        {
+                            (answer, after) = said.split_at(at + end);
+                        }
+                        let words: Vec<_> = answer.split_whitespace().collect();
                         let (text, options) = split_choices(&words.join(" "));
+                        let text = if options.is_empty() {
+                            format!("{text} {}", after.split_whitespace().collect::<Vec<_>>().join(" "))
+                        } else {
+                            text
+                        };
                         let text: String = text.chars().take(400).collect();
                         said.clear();
+                        tracing::info!("Shown at the dot: {}", crate::traced(&text));
                         if options.is_empty() {
                             serde_json::json!({"type": "say", "text": text})
                         } else {
                             // Around the spot you were looking at when you asked.
                             let at = crate::perception::command_gaze().map(|g| [g.x.round(), g.y.round()]);
-                            tracing::info!("Offering {} choices", options.len());
+                            tracing::info!("Offering choices: {}", crate::traced(&options.join(" | ")));
                             serde_json::json!({"type": "choices", "question": text, "options": options, "at": at})
                         }
                     }
@@ -516,6 +540,11 @@ pub fn spawn_menu_actions(perception: PerceptionHandle, control: ControlHandle) 
             let (id, action) = match ev {
                 PerceptionEvent::MenuSelect { id, command, .. } => {
                     let action = action_for(&id, command.as_deref());
+                    if id.starts_with("choice:")
+                        && let MenuAction::Command(text) = &action
+                    {
+                        crate::picked_choice(text);
+                    }
                     (id, action)
                 }
                 // A gesture acts only through its mapped intent; plain commands

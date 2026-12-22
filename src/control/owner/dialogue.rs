@@ -656,10 +656,10 @@ impl Owner {
         reply: Option<CommandReply>,
     ) {
         if crate::hands_free() {
-            // Lengths only: what you said stays out of the log.
+            // Lengths only, unless a trace was asked for: see crate::traced.
             tracing::info!(
-                "Command {origin:?}, {} chars, while {:?}, turn {}",
-                text.chars().count(),
+                "Command {origin:?}, {}, while {:?}, turn {}",
+                crate::traced(&text),
                 self.status.state,
                 self.turn_id
             );
@@ -791,6 +791,22 @@ impl Owner {
         }) {
             Some(tab) => {
                 let shown = format!("the {} tab", tab.query);
+                // The search types into the browser, so it obeys what every
+                // other action obeys: paused, stopped, and the modes that don't act.
+                if blocked(self.status.state) || !self.authority.is_active() {
+                    self.decline(
+                        reply,
+                        "Paused. Look at the dot and pick Carry on.".into(),
+                    );
+                    return;
+                }
+                if self.config.execution_mode != ExecutionMode::Standard {
+                    self.decline(
+                        reply,
+                        format!("I would look for {shown}. Searching tabs needs Standard mode: menu, Settings, Mode."),
+                    );
+                    return;
+                }
                 if tab.mode != TabMode::New {
                     match Self::find_tab(&tab).await {
                         Err(message) => {
@@ -836,7 +852,7 @@ impl Owner {
             queued = Some(
                 [
                     key(&["Ctrl", "t"]),
-                    Update::Ready(Action::Text(tab.address().to_string())),
+                    Update::Ready(Action::Text(tab.address())),
                     key(&["Enter"]),
                 ]
                 .into(),
@@ -922,6 +938,9 @@ impl Owner {
             instant.as_ref().and_then(|update| self.input_error(update))
         };
         if let Some(error) = error {
+            if crate::hands_free() {
+                tracing::info!("Command refused: {error}");
+            }
             if let Some(reply) = reply {
                 reply.reject(error);
             }
@@ -1014,6 +1033,13 @@ impl Owner {
         if self.speech.is_none() {
             self.listen();
         }
+        if crate::hands_free() {
+            tracing::info!(
+                "Turn {}: {}",
+                self.turn_id,
+                if instant.is_some() { "done directly" } else { "to the planner" }
+            );
+        }
         let Some(update) = instant else {
             #[cfg(target_os = "linux")]
             let text = match crate::hands_free()
@@ -1071,9 +1097,15 @@ impl Owner {
             let Some((_, class)) = super::native::tab_browser(&tab.browser) else {
                 return Err("I can only search tabs in Chrome, Chromium or Brave.".into());
             };
-            let query = tab.query.clone();
-            tracing::info!("Searching {browser} tabs ({} chars)", query.len());
-            tokio::task::spawn_blocking(move || super::native::find_tab(class, &query))
+            // A web app by its address first: its tab's title may not hold its name.
+            // The search knows a tab's site, not its port or page.
+            let address = tab.address();
+            let site = address.split_once("://").map_or(address.as_str(), |(_, rest)| rest);
+            let site = site.split(['/', ':']).next().unwrap_or(site).to_owned();
+            let mut queries = vec![site, tab.query.clone()];
+            queries.dedup();
+            tracing::info!("Searching {browser} tabs for {}", crate::traced(&queries.join(" / ")));
+            tokio::task::spawn_blocking(move || super::native::find_tab(class, &queries))
                 .await
                 .ok()
                 .flatten()
@@ -1091,6 +1123,10 @@ impl Owner {
     }
 
     fn answer(&self, reply: Option<CommandReply>, message: String, outcome: CommandOutcome) {
+        if crate::hands_free() {
+            tracing::info!("Answered without the planner ({outcome:?}): {}", crate::traced(&message));
+            crate::own_choices(&message);
+        }
         // Text, not an error: an error ends a non-interactive session.
         let _ = self.events.send(SessionEvent::Text(format!("{message}\n")));
         match reply {
@@ -2043,11 +2079,22 @@ impl Owner {
                 text,
                 accepted,
             } => {
+                if crate::hands_free() {
+                    tracing::info!(
+                        "Heard {}, accepted {accepted}, while {:?}, turn {}",
+                        crate::traced(&text),
+                        self.status.state,
+                        self.turn_id
+                    );
+                }
                 if !accepted
                     || !self.permits(&origin)
                     || self.status.state == Reviewing
                     || (self.voice_grant.is_none() && self.authority.current_owner().is_some())
                 {
+                    if crate::hands_free() {
+                        tracing::info!("Dropped what was heard (not for me, or busy)");
+                    }
                     return;
                 }
                 self.speech
@@ -2616,14 +2663,28 @@ const WEB_APPS: &[(&str, &str)] = &[
     ("youtube", "youtube.com"),
 ];
 
+/// The address of a web app by its spoken name: your own first
+/// (`DESKDIVE_PERCEPTION_WEB_APPS`: "freshbooks=my.freshbooks.com,jira=acme.atlassian.net").
+fn web_app(name: &str) -> Option<String> {
+    let own = std::env::var("DESKDIVE_PERCEPTION_WEB_APPS").unwrap_or_default();
+    own.split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(n, a)| (n.trim().to_lowercase(), a.trim().to_owned()))
+        .find(|(n, a)| n == name && !a.is_empty())
+        .map(|(_, a)| a)
+        .or_else(|| {
+            WEB_APPS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, a)| a.to_string())
+        })
+}
+
 impl TabCommand {
     /// What a new tab is opened on: a known web app's address, else the name
     /// typed into the address bar (the browser completes or searches it).
-    fn address(&self) -> &str {
-        WEB_APPS
-            .iter()
-            .find(|(name, _)| *name == self.query)
-            .map_or(self.query.as_str(), |(_, address)| address)
+    fn address(&self) -> String {
+        web_app(&self.query).unwrap_or_else(|| self.query.clone())
     }
 }
 
@@ -2678,7 +2739,7 @@ fn tab_command(text: &str) -> Option<TabCommand> {
         (TabMode::New, q, false)
     } else {
         let q = rest.strip_prefix("open ")?.trim_start_matches("the ");
-        let known = WEB_APPS.iter().any(|(n, _)| *n == q);
+        let known = web_app(q).is_some();
         (known || q.ends_with(" tab")).then_some(())?;
         (
             TabMode::Assert,

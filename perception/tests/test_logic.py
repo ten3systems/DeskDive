@@ -722,8 +722,8 @@ def test_dropped_speech_hint_only_for_a_moving_jaw_and_not_too_often():
     assert not m.dropped_hint("jaw_unconfirmed=0.02", 100.0)  # a still face: not you
     assert not m.dropped_hint("foreign_speech", 100.0)
     assert m.dropped_hint("jaw_unconfirmed=0.06", 100.0)
-    assert not m.dropped_hint("jaw_unconfirmed=0.07", 120.0)
-    assert m.dropped_hint("jaw_unconfirmed=0.07", 131.0)
+    assert not m.dropped_hint("jaw_unconfirmed=0.07", 105.0)
+    assert m.dropped_hint("jaw_unconfirmed=0.07", 111.0)
 
 
 def test_choice_page_offers_options_at_the_gaze_point_and_sends_the_pick_back():

@@ -24,6 +24,40 @@ pub(crate) fn hands_free() -> bool {
     #[cfg(not(feature = "perception"))]
     false
 }
+/// What was said or answered, for the log. The words themselves only when the
+/// person asked for a trace (`DESKDIVE_PERCEPTION_TRACE`, set by `handsfree`,
+/// which keeps the log on this machine); otherwise just how long it was.
+pub(crate) fn traced(text: &str) -> String {
+    if std::env::var_os("DESKDIVE_PERCEPTION_TRACE").is_some_and(|v| v != "0") {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("{:?}", line.chars().take(600).collect::<String>())
+    } else {
+        format!("{} chars", text.chars().count())
+    }
+}
+static CHOICES: std::sync::Mutex<(Vec<String>, Option<String>)> =
+    std::sync::Mutex::new((Vec::new(), None));
+fn choice_key(text: &str) -> String {
+    text.trim().trim_end_matches(['.', '?', '!']).to_lowercase()
+}
+/// Options DeskDive itself offered ("Open a new gmail tab in Chrome"), as opposed
+/// to options a planner wrote.
+pub(crate) fn own_choices(message: &str) {
+    if let Some((_, options)) = message.split_once("Choices:") {
+        CHOICES.lock().unwrap().0 = options.split('|').map(choice_key).collect();
+    }
+}
+/// An option was picked from the choice ring by a look or a click.
+pub(crate) fn picked_choice(text: &str) {
+    let mut choices = CHOICES.lock().unwrap();
+    let key = choice_key(text);
+    choices.1 = (!choices.0.contains(&key)).then_some(key);
+}
+/// Whether this command is an option a planner wrote and the person only picked:
+/// they chose it, but its words are not theirs, so it can't waive a review card.
+pub(crate) fn planner_choice(command: &str) -> bool {
+    CHOICES.lock().unwrap().1.as_deref() == Some(choice_key(command).as_str())
+}
 #[cfg(target_os = "linux")]
 pub mod session;
 pub mod telemetry;

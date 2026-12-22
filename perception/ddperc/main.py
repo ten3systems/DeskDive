@@ -35,9 +35,9 @@ WAKE_MS = 1500  # look at the dot this long to wake it
 _hinted = [-1e9]
 
 
-def dropped_hint(reason: str, now_s: float, every_s: float = 30.0) -> bool:
+def dropped_hint(reason: str, now_s: float, every_s: float = 10.0) -> bool:
     """Whether to say at the dot that speech was dropped: only when the jaw moved a little
-    (likely you, quietly), never for a still face (a video or someone else), at most every 30 s."""
+    (likely you, quietly), never for a still face (a video or someone else), at most every 10 s."""
     try:
         jaw = float(reason.split("jaw_unconfirmed=")[1])
     except (IndexError, ValueError):
@@ -538,6 +538,8 @@ def main(argv: list[str] | None = None) -> None:
             p = mic.end_utterance(a.utt_dir)
             if p:
                 bus.emit("utterance", path=str(p))
+                if menu and menu.paused:  # DeskDive isn't listening: without this it just looks broken
+                    bus.emit("say", text="I'm paused, so I didn't take that. Look at the dot and pick Carry on.")
         if mic and ev.state == Gate.CLOSED and ev.prev == Gate.ARMED:
             pass  # false arm: nothing was ever released
 
