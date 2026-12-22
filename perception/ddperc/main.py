@@ -92,11 +92,15 @@ def main(argv: list[str] | None = None) -> None:
     sw, sh = (int(v) for v in a.screen.lower().split("x"))
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ddperc"
 
-    from .face import GESTURE_URL, FaceTracker, ensure_model
+    from .face import GESTURE_URL, FaceTracker, ensure_model, share_device
     from .gestures import DEFAULT_INTENTS, AnswerGesture, HandConfig, HandGestures, HeadGestures
 
     camera: int | str = int(a.camera) if a.camera.isdigit() else a.camera
-    face = FaceTracker(ensure_model(cache), camera, gesture_model=ensure_model(cache, GESTURE_URL) if a.hands else None)
+    share = share_device()
+    if share:
+        print(f"sharing the camera as {share} for video calls")
+    face = FaceTracker(ensure_model(cache), camera, gesture_model=ensure_model(cache, GESTURE_URL) if a.hands else None,
+                       share=share)
     intents = dict(DEFAULT_INTENTS)
     if a.gestures:
         intents.update(json.loads(a.gestures.read_text()))

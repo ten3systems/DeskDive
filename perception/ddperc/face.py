@@ -33,11 +33,61 @@ def head_angles(m: np.ndarray) -> tuple[float, float]:
     return yaw, pitch
 
 
+SHARE_LABEL = "Hands-free camera"
+
+
+def share_device(sysfs: Path = Path("/sys/class/video4linux")) -> Optional[str]:
+    """The virtual camera (v4l2loopback, card_label "Hands-free camera") to pass
+    our frames on to, so Meet or a browser can use the webcam while hands-free
+    has it. None when it isn't set up."""
+    try:
+        for d in sorted(sysfs.iterdir()):
+            if (d / "name").read_text().strip() == SHARE_LABEL:
+                return f"/dev/{d.name}"
+    except OSError:
+        pass
+    return None
+
+
+class CameraShare:
+    """Writes each camera frame to the virtual camera through ffmpeg. Stops
+    quietly (sharing off, hands-free unaffected) if ffmpeg goes away."""
+
+    def __init__(self, device: str, width: int, height: int, fps: int):
+        import subprocess
+        self._p = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+             "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
+             "-f", "v4l2", "-pix_fmt", "yuv420p", device],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._size = (width, height)
+
+    def write(self, bgr) -> None:
+        if self._p is None:
+            return
+        try:
+            if (bgr.shape[1], bgr.shape[0]) != self._size:
+                import cv2
+                bgr = cv2.resize(bgr, self._size)
+            self._p.stdin.write(bgr.tobytes())
+        except (BrokenPipeError, OSError, ValueError):
+            self.close()
+
+    def close(self) -> None:
+        p, self._p = self._p, None
+        if p is not None:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+            p.terminate()
+
+
 class FaceTracker:
     """Runs capture + inference on its own thread; `latest` holds the newest frame's signals."""
 
     def __init__(self, model: Path, camera: int | str = 0, width: int = 640, height: int = 480, fps: int = 30,
-                 gesture_model: Optional[Path] = None, hand_every: int = 2):
+                 gesture_model: Optional[Path] = None, hand_every: int = 2, share: Optional[str] = None):
         import cv2
         import mediapipe as mp
         from mediapipe.tasks import python as mp_python
@@ -69,6 +119,10 @@ class FaceTracker:
         self._cap.set(cv2.CAP_PROP_FPS, fps)
         if not self._cap.isOpened():
             raise RuntimeError(f"cannot open camera {camera!r}")
+        w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or width
+        h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or height
+        # Pass the frames on to a virtual camera for video calls, when one is set up.
+        self._share = CameraShare(share, w, h, fps) if share else None
         self.latest: Optional[FaceSignals] = None
         self.latest_bgr: Optional[np.ndarray] = None
         self.latest_landmarks = None
@@ -105,6 +159,11 @@ class FaceTracker:
         n = 0
         while not self._stop.is_set():
             if self.slow and time.monotonic() - last < 0.5:
+                if self._share:  # a call still needs every frame
+                    ok, bgr = self._cap.read()
+                    if ok:
+                        self._share.write(bgr)
+                    continue
                 self._cap.grab()  # keeps the next frame fresh without decoding this one
                 time.sleep(0.02)
                 continue
@@ -112,6 +171,8 @@ class FaceTracker:
             if not ok:
                 time.sleep(0.01)
                 continue
+            if self._share:
+                self._share.write(bgr)
             t_ms = int(time.monotonic() * 1000)
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
@@ -137,3 +198,5 @@ class FaceTracker:
             self.fps = 0.9 * self.fps + 0.1 * (1.0 / max(1e-3, now - last))
             last = now
         self._cap.release()
+        if self._share:
+            self._share.close()

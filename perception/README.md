@@ -71,6 +71,22 @@ agnostic: the default gaze source is head pose from the webcam, so it behaves th
 same on X11 and on any Wayland compositor. Plan:
 https://claude.ai/artifact/VGcuUxBjrv6FLBquR9Y7Cb
 
+## Using the webcam in a video call
+
+Hands-free holds the webcam, so Meet or Zoom can't open it. Hands-free can pass its
+frames on to a virtual camera called "Hands-free camera" (v4l2loopback), which the
+call then uses. One-time setup (needs sudo; the module ships with Ubuntu's kernel):
+
+```bash
+echo 'options v4l2loopback devices=1 video_nr=10 card_label="Hands-free camera" exclusive_caps=1' | sudo tee /etc/modprobe.d/handsfree-camera.conf
+echo v4l2loopback | sudo tee /etc/modules-load.d/handsfree-camera.conf
+sudo modprobe v4l2loopback
+```
+
+Then restart `handsfree`; ddperc prints "sharing the camera as /dev/video10". In
+the call, pick "Hands-free camera". The picture is what hands-free sees, 640x480.
+Without the module nothing changes.
+
 ## ddperc on its own
 
 Prerequisite: PortAudio for the mic (`sudo apt install libportaudio2`, or your distro's equivalent).
