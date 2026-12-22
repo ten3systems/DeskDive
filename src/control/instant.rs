@@ -126,12 +126,15 @@ pub(super) fn log_window(text: &str) -> Option<bool> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
-        .filter(|w| !matches!(w.as_str(), "the" | "please" | "session" | "window" | "panel" | "me" | "up" | "my" | "chat"))
+        .filter(|w| !matches!(w.as_str(), "the" | "please" | "window" | "panel" | "me" | "up"))
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["show" | "open" | "bring", "log" | "history" | "transcript"] => Some(true),
-        ["hide" | "close" | "dismiss", "log" | "history" | "transcript"] => Some(false),
+        // Not "show my history": that is the browser's.
+        ["show" | "open" | "bring", "log"]
+        | ["show" | "open" | "bring", "session" | "chat", "log" | "history" | "transcript"] => Some(true),
+        ["hide" | "close" | "dismiss", "log"]
+        | ["hide" | "close" | "dismiss", "session" | "chat", "log" | "history" | "transcript"] => Some(false),
         _ => None,
     }
 }
@@ -142,6 +145,8 @@ fn the_session_log_is_shown_and_hidden_by_name() {
     assert_eq!(log_window("please open the session log window"), Some(true));
     assert_eq!(log_window("Hide the chat history"), Some(false));
     assert_eq!(log_window("close the window"), None);
+    assert_eq!(log_window("show my history"), None);
+    assert_eq!(log_window("open the history"), None);
     assert_eq!(log_window("show me the log file in the terminal"), None);
 }
 

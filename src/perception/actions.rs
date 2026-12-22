@@ -430,19 +430,10 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
                             (answer, after) = said.split_at(at + end);
                         }
                         // The planner may end with "Log: show" or "Log: hide".
-                        let answer: String = answer
-                            .lines()
-                            .filter(|line| {
-                                let line = line.trim().trim_matches('*').to_ascii_lowercase();
-                                match line.strip_prefix("log:").map(str::trim) {
-                                    Some("show") => crate::perception::log_window(true),
-                                    Some("hide") => crate::perception::log_window(false),
-                                    _ => return true,
-                                }
-                                false
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        let (answer, log) = split_log(answer);
+                        if let Some(show) = log {
+                            crate::perception::log_window(show);
+                        }
                         let words: Vec<_> = answer.split_whitespace().collect();
                         let (text, options) = split_choices(&words.join(" "));
                         let text = if options.is_empty() {
@@ -476,6 +467,34 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
 
 /// The planner's answer, without its last "Choices: a | b | c" part, and those options.
 /// Fewer than two options are no choice: the text is left as it was.
+/// The planner's "Log: show" or "Log: hide", on a line of its own or after the
+/// last sentence, taken out of what it said.
+pub(super) fn split_log(text: &str) -> (String, Option<bool>) {
+    let mut log = None;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let end = line.trim_end_matches(['.', '!', '*', ' ']);
+            let lower = end.to_ascii_lowercase();
+            for (tail, show) in [("log: show", true), ("log: hide", false)] {
+                if lower.ends_with(tail) {
+                    log = Some(show);
+                    return end[..end.len() - tail.len()].trim_end_matches(['*', ' ']).to_owned();
+                }
+            }
+            line.to_owned()
+        })
+        .collect();
+    (lines.join("\n"), log)
+}
+
+#[test]
+fn the_planners_log_line_is_taken_out() {
+    assert_eq!(split_log("Here it is. Log: show."), ("Here it is.".into(), Some(true)));
+    assert_eq!(split_log("Done.\n**Log: hide**\nChoices: a | b"), ("Done.\n\nChoices: a | b".into(), Some(false)));
+    assert_eq!(split_log("The log: show me which one?"), ("The log: show me which one?".into(), None));
+}
+
 pub(super) fn split_choices(text: &str) -> (String, Vec<String>) {
     let Some(at) = text.to_ascii_lowercase().rfind("choices:") else {
         return (text.to_owned(), Vec::new());

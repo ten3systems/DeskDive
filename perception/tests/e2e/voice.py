@@ -82,6 +82,39 @@ def panel():
     return next((e["show"] for e in reversed(events) if e["type"] == "panel"), None)
 
 
+def tell(**msg):
+    c = socket.socket(socket.AF_UNIX)
+    c.connect(str(SOCK))
+    c.sendall((json.dumps(msg) + "\n").encode())
+    time.sleep(0.6)  # closed at once, ddperc drops it unread
+    c.close()
+
+
+def until(ok, s=12):
+    t = time.monotonic()
+    while not ok() and time.monotonic() - t < s:
+        time.sleep(0.1)
+    return bool(ok())
+
+
+def log_window():
+    """The session log from the menu, a command typed into it, and away again."""
+    out = []
+    for step in ("companion_click", "quick", "log"):
+        tell(type="companion_click") if step == "companion_click" else tell(type="menu_click", id=step)
+    out.append(("Session log, from the menu", until(lambda: panel() is True, 5)))
+    win = out[0][1] and sp.run(["xdotool", "search", "--onlyvisible", "--name", "^Session log$"], env=env, capture_output=True, text=True).stdout.split()
+    for want, check in (("switch to the text editor", lambda: "Mousepad" in active()), ("switch to the terminal", lambda: active() == "Terminal")):
+        if win:
+            geo = dict(l.split("=") for l in sp.run(["xdotool", "getwindowgeometry", "--shell", win[-1]], env=env, capture_output=True, text=True).stdout.split())
+            sp.run(["xdotool", "windowfocus", win[-1], "mousemove", str(int(geo["X"]) + 200), str(int(geo["Y"]) + int(geo["HEIGHT"]) - 24), "click", "1",
+                    "type", want + "\r"], env=env)
+        out.append((f"Typed in the log window: {want}", bool(win) and until(check)))
+    tell(type="companion_click"), tell(type="menu_click", id="quick"), tell(type="menu_click", id="log")
+    out.append(("Session log away, from the menu", until(lambda: panel() is False, 5)))
+    return out
+
+
 def listen():
     c = socket.socket(socket.AF_UNIX)
     c.connect(str(SOCK))
@@ -131,6 +164,8 @@ STEPS = [  # said, what must be true afterwards, how long to give it (a negative
     ("Never mind, leave them both open.", lambda: not choice_open() and active() in ("Terminal",) + tuple(w for w in [active()] if "Mousepad" in w), 20),
     ("Show the log.", lambda: panel() is True, 12),
     ("Hide the log.", lambda: panel() is False, 12),
+    ("Let me see everything we have said so far.", lambda: panel() is True, 25),  # the planner's own "Log: show"
+    ("Hide the log.", lambda: panel() is False, 12),
     ("Go to sleep.", asleep, 12),
     ("I was going to switch to the text editor, but never mind that now.", lambda: asleep() and active() == "Terminal", -8),
     ("So anyway, computer, switch to the text editor.", lambda: "Mousepad" in active() and asleep(), 12),
@@ -163,7 +198,13 @@ try:
     time.sleep(7)
     if not events:
         sys.exit("ddperc sent nothing; see --keep-log")
+    for text, good in log_window():
+        failed += not good
+        print(f"{'PASS' if good else 'FAIL'}         {text}", flush=True)
     for i, (text, ok, wait) in enumerate(STEPS):
+        if text == "Show the log." and panel():
+            failed += 1
+            print("FAIL  the log window was up before it was asked for")
         seen[0] = b""
         ok()
         TALKING.touch()

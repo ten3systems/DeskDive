@@ -3,7 +3,7 @@
 A small ordinary window that lists what was heard, typed, answered and picked in
 this hands-free session, with the trace details behind a switch. It can stay on
 top of other windows (the pin), be moved, resized and closed like any window,
-and takes typed commands. It starts hidden: "show the log" / "hide the log", the
+and takes typed commands. No Escape key: that one pauses DeskDive. It starts hidden: "show the log" / "hide the log", the
 menu, the planner, or `ddperc-panel --show` bring it up.
 
 It only reads the session's own files (deskdive.log, events.jsonl), so it shows
@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> None:
     bar = Gtk.Box(spacing=6)
     bar.pack_start(pin, False, False, 0)
     bar.pack_start(details, False, False, 0)
-    hint = Gtk.Label(label="Say “hide the log”, or press Escape")
+    hint = Gtk.Label(label="Say “hide the log” to put it away")
     hint.get_style_context().add_class("dim-label")
     bar.pack_end(hint, False, False, 0)
 
@@ -250,18 +250,11 @@ def main(argv: list[str] | None = None) -> None:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def on_key(_w, ev) -> bool:
-        if ev.keyval == Gdk.KEY_Escape:
-            set_shown(False)
-            return True
-        return False
-
     pin.connect("toggled", lambda b: (win.set_keep_above(b.get_active()), save()))
     details.connect("toggled", lambda b: (tag_detail.set_property("invisible", not b.get_active()), save()))
     pin.set_active(saved.get("pin", True))
     details.set_active(saved.get("details", False))
     entry.connect("activate", send)
-    win.connect("key-press-event", on_key)
     win.connect("delete-event", lambda *_: set_shown(False) or True)  # closing hides; the session keeps it
 
     # On connect, say whether it is shown: that is also how the menu learns there is a log window.
