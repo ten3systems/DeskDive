@@ -84,7 +84,7 @@ sudo modprobe v4l2loopback
 ```
 
 Then restart `handsfree`; ddperc prints "sharing the camera as /dev/video10". In
-the call, pick "Hands-free camera". The picture is what hands-free sees, 640x480.
+the call, pick "Hands-free camera".
 Without the module nothing changes.
 
 ## ddperc on its own

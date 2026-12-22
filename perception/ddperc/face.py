@@ -114,6 +114,11 @@ class FaceTracker:
             ))
         self.latest_hand = None  # (t_ms, HandSample | None), newest hand result
         self._cap = cv2.VideoCapture(camera)
+        self._size = (width, height)
+        if share:
+            # A call wants 720p; detection still gets the usual 4:3 view (see _detect_view).
+            self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            width, height = 1280, 720
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self._cap.set(cv2.CAP_PROP_FPS, fps)
@@ -130,6 +135,17 @@ class FaceTracker:
         self.slow = False  # asleep: two frames a second, faces only
         self._stop = threading.Event()
         self._t0 = time.monotonic()
+
+    def _detect_view(self, bgr):
+        """The middle 4:3 of a wide frame at the usual size: the same view as the
+        camera's own 640x480, so gestures and thresholds tuned on it still fit."""
+        h, w = bgr.shape[:2]
+        if w * 3 > h * 4:
+            cw = h * 4 // 3
+            bgr = bgr[:, (w - cw) // 2:(w - cw) // 2 + cw]
+        if (bgr.shape[1], bgr.shape[0]) != self._size:
+            bgr = self._cv2.resize(bgr, self._size, interpolation=self._cv2.INTER_AREA)
+        return bgr
 
     def start(self) -> None:
         self._th = threading.Thread(target=self._run, name="ddperc-face", daemon=True)
@@ -173,6 +189,7 @@ class FaceTracker:
                 continue
             if self._share:
                 self._share.write(bgr)
+                bgr = self._detect_view(bgr)
             t_ms = int(time.monotonic() * 1000)
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)

@@ -22,3 +22,16 @@ def test_a_broken_share_switches_itself_off_without_raising(tmp_path):
         if share._p is None:
             break
     assert share._p is None
+
+
+def test_detection_sees_the_middle_four_by_three_of_a_wide_call_frame():
+    import cv2
+
+    from ddperc.face import FaceTracker
+
+    ft = FaceTracker.__new__(FaceTracker)
+    ft._cv2, ft._size = cv2, (640, 480)
+    wide = np.zeros((720, 1280, 3), np.uint8)
+    wide[:, 160:1120] = 255  # the middle 960x720
+    view = ft._detect_view(wide)
+    assert view.shape == (480, 640, 3) and view.min() == 255
