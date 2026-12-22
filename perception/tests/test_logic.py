@@ -724,3 +724,29 @@ def test_dropped_speech_hint_only_for_a_moving_jaw_and_not_too_often():
     assert m.dropped_hint("jaw_unconfirmed=0.06", 100.0)
     assert not m.dropped_hint("jaw_unconfirmed=0.07", 120.0)
     assert m.dropped_hint("jaw_unconfirmed=0.07", 131.0)
+
+
+def test_choice_page_offers_options_at_the_gaze_point_and_sends_the_pick_back():
+    from ddperc.menu import MenuConfig, RadialMenu
+    from ddperc.gaze import GazeSample, Rect
+    m = RadialMenu(MenuConfig(), Rect(20, 20, 56, 56), (5120, 1440))
+    ev = m.choose("Which file?", ["notes.txt", "todo.txt"], (2560, 700), 0)
+    assert ev.fields["page"] == "choice" and ev.fields["title"] == "Which file?" and ev.fields["ring"]
+    assert [p["id"] for p in ev.fields["petals"]] == ["choice:0", "choice:1", "choice:never"]
+    assert ev.fields["anchor"][:2] == [2548, 688]  # centred on where you looked, not on the dot
+    assert all(p["rect"][2] == 110 for p in ev.fields["petals"])  # compact
+    # it came up while you looked elsewhere: looking away doesn't close it until you've found it
+    assert m.push(GazeSample(5000, 100, 1400, True)) == [] and m.is_open
+    assert m.push(GazeSample(6000, 100, 1400, True)) == [] and m.is_open
+    picked = m.click("choice:1", 7000)
+    assert picked[0].type == "menu_select" and picked[0].fields["command"] == "todo.txt" and not m.is_open
+
+
+def test_never_mind_closes_a_choice_page_and_nothing_is_sent():
+    from ddperc.menu import MenuConfig, RadialMenu
+    from ddperc.gaze import Rect
+    m = RadialMenu(MenuConfig(), Rect(20, 20, 56, 56), (5120, 1440))
+    m.choose("Close it?", ["Save first", "Close without saving"], None, 0)
+    assert m.choice_anchor == m.anchor  # no gaze known: around the dot
+    out = m.click("choice:never", 10)
+    assert [e.type for e in out] == ["menu_close"] and not m.is_open

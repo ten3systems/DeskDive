@@ -217,8 +217,20 @@ def main(argv: list[str] | None = None) -> None:
             if menu:
                 menu.paused, menu.muted = state in ("paused", "terminated"), muted
             bus.emit("state", sticky="state", state=state, muted=muted)
+            if menu and menu.page == "choice" and menu.is_open and state == "running":  # answered some other way
+                on_menu([menu.close("moved_on")])
         elif kind == "say" and isinstance(msg.get("text"), str):
             bus.emit("say", text=msg["text"][:400])
+        elif kind == "choices" and isinstance(msg.get("options"), list):  # DeskDive needs you to pick
+            options = [str(o) for o in msg["options"] if str(o).strip()]
+            at = msg.get("at")
+            at = (int(at[0]), int(at[1])) if isinstance(at, list) and len(at) == 2 else None
+            if not menu or sleeper.asleep or recal or len(options) < 2 or (menu.is_open and menu.page == "question"):
+                bus.emit("say", text=f"{msg.get('question', '')} Say one: {', '.join(options)}"[:400])
+            else:
+                if menu.is_open:
+                    on_menu([menu.close("choices")])
+                on_menu([menu.choose(str(msg.get("question", "")), options, at, now)])
         elif kind == "targets" and isinstance(msg.get("targets"), list) and not recal and not sleeper.asleep:
             if menu and menu.is_open:
                 on_menu([menu.close("targets")])

@@ -406,11 +406,23 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
                     } else if fresh || said.trim().is_empty() {
                         fresh = false;
                         continue;
+                    } else if status.state == SessionState::Running
+                        && said.to_ascii_lowercase().contains("choices:")
+                    {
+                        continue; // the options may still be coming in
                     } else {
                         let words: Vec<_> = said.split_whitespace().collect();
-                        let text: String = words.join(" ").chars().take(400).collect();
+                        let (text, options) = split_choices(&words.join(" "));
+                        let text: String = text.chars().take(400).collect();
                         said.clear();
-                        serde_json::json!({"type": "say", "text": text})
+                        if options.is_empty() {
+                            serde_json::json!({"type": "say", "text": text})
+                        } else {
+                            // Around the spot you were looking at when you asked.
+                            let at = crate::perception::command_gaze().map(|g| [g.x.round(), g.y.round()]);
+                            tracing::info!("Offering {} choices", options.len());
+                            serde_json::json!({"type": "choices", "question": text, "options": options, "at": at})
+                        }
                     }
                 }
             };
@@ -422,6 +434,33 @@ pub fn spawn_captions(perception: PerceptionHandle, control: ControlHandle) {
             }
         }
     });
+}
+
+/// The planner's answer, without its last "Choices: a | b | c" part, and those options.
+/// Fewer than two options are no choice: the text is left as it was.
+pub(super) fn split_choices(text: &str) -> (String, Vec<String>) {
+    let Some(at) = text.to_ascii_lowercase().rfind("choices:") else {
+        return (text.to_owned(), Vec::new());
+    };
+    let options: Vec<String> = text[at + "choices:".len()..]
+        .split('|')
+        .map(|o| {
+            o.trim_matches(['*', ' '])
+                .trim_end_matches(['.', '?', '!'])
+                .trim()
+                .to_owned()
+        })
+        .filter(|o| !o.is_empty())
+        .map(|o| o.chars().take(60).collect())
+        .take(5)
+        .collect();
+    if options.len() < 2 {
+        return (text.to_owned(), Vec::new());
+    }
+    (
+        text[..at].trim().trim_end_matches('*').trim().to_owned(),
+        options,
+    )
 }
 
 /// Run until the perception client stops.
@@ -595,6 +634,25 @@ mod tests {
         };
         assert!(is_stop(&pick("stop")));
         assert!(!is_stop(&pick("mute")));
+    }
+
+    #[test]
+    fn choices_are_taken_off_the_answer() {
+        let (text, options) =
+            split_choices("Which file? Choices: notes.txt | todo.txt | Both of them.");
+        assert_eq!(text, "Which file?");
+        assert_eq!(options, ["notes.txt", "todo.txt", "Both of them"]);
+        let (text, options) =
+            split_choices("Which? **Choices:** Close the terminal | Close the editor");
+        assert_eq!(
+            (text.as_str(), options[0].as_str()),
+            ("Which?", "Close the terminal")
+        );
+        let (text, options) = split_choices("Close it? choices: Save first|Close without saving");
+        assert_eq!((text.as_str(), options.len()), ("Close it?", 2));
+        for plain in ["No choices: here", "Done.", "Pick one. Choices: only one"] {
+            assert_eq!(split_choices(plain), (plain.to_owned(), vec![]));
+        }
     }
 
     #[test]

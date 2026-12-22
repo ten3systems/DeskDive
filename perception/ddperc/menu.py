@@ -14,13 +14,18 @@ read for as long as you like, and its petal further out, which is the only part
 that picks it. The last petal opens Settings: both dwell times, the microphone, the
 ways to focus a window, and the hints. A changed time or microphone is kept only after a yes; no answer counts as no. The same
 question page (`ask`) is meant for questions from elsewhere later on.
+
+A choice page (`choose`) puts DeskDive's options for a request around the spot you
+were looking at when you asked: smaller circles, picked by look or click, each
+sent back as if you had said it. Looking away closes it only once you have
+looked at it; Never mind, or the ring at its centre, closes it.
 """
 from __future__ import annotations
 
 import itertools
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -226,6 +231,38 @@ def layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], items: Option
     return list(zip(items, petals, labels))
 
 
+def ring_layout(cfg: MenuConfig, anchor: Rect, screen: tuple[int, int], items: list[MenuItem]) -> list[tuple[MenuItem, Rect, Rect]]:
+    """Petals evenly around `anchor`, first at the top, each label just outside its petal.
+
+    For a page opened where you were looking, with screen all around it. The
+    radius grows until labels clear every petal by `label_gap` and each other;
+    then the whole ring moves just enough to stay on screen.
+    """
+    cx, cy = anchor.x + anchor.w / 2, anchor.y + anchor.h / 2
+    n, half = len(items), cfg.petal / 2
+    out: list[tuple[MenuItem, Rect, Rect]] = []
+    for r in range(cfg.radius, cfg.radius + 600, 10):
+        angles = [-math.pi / 2 + 2 * math.pi * i / n for i in range(n)]
+        petals = [Rect(int(cx + r * math.cos(a) - half), int(cy + r * math.sin(a) - half), cfg.petal, cfg.petal) for a in angles]
+        labels = []
+        for a in angles:
+            lr = r + half + cfg.label_gap
+            while any(_gap(label := Rect(int(cx + lr * math.cos(a) - cfg.label_w / 2), int(cy + lr * math.sin(a) - cfg.label_h / 2),
+                                         cfg.label_w, cfg.label_h), p) < cfg.label_gap for p in petals):
+                lr += 6
+            labels.append(label)
+        out = list(zip(items, petals, labels))
+        if all(_gap(a, b) >= 8 for i, a in enumerate(labels) for b in labels[i + 1:]):
+            break
+    boxes = [b for _, p, lab in out for b in (p, lab)]
+    x0, y0 = min(b.x for b in boxes), min(b.y for b in boxes)
+    x1, y1 = max(b.x + b.w for b in boxes), max(b.y + b.h for b in boxes)
+    dx = max(0, 8 - x0) - max(0, x1 - (screen[0] - 8))
+    dy = max(0, 8 - y0) - max(0, y1 - (screen[1] - 8))
+    move = lambda b: Rect(b.x + dx, b.y + dy, b.w, b.h)
+    return [(item, move(p), move(lab)) for item, p, lab in out]
+
+
 @dataclass
 class MenuEvent:
     type: str  # menu_open | menu_hover | menu_select | menu_close | menu_answer
@@ -236,9 +273,11 @@ class RadialMenu:
     SETTINGS, TIMING, MIC, FOCUS, MORE, BACK = (MenuItem(i, l) for i, l in (
         ("settings", "Settings"), ("timing", "Timing"), ("mic", "Microphone"), ("focus", "Window focus"), ("more", "More"), ("back", "Back")))
     QUICK, MODE, DISPLAY = MenuItem("quick", "Quick"), MenuItem("mode", "Mode"), MenuItem("display", "Display")
-    HINTS = {"question": "Nod or shake your head, or look at a circle", "mic": "Look at a circle to pick. Flick up for more. Swipe left to close",
+    HINTS = {"question": "Nod or shake your head, or look at a circle", "choice": "Look at a circle or click it, or just say what you want", "mic": "Look at a circle to pick. Flick up for more. Swipe left to close",
              "quick": "Look at a circle to run it. Flick up for more. Swipe left to close"}
     HINT = "Look at a circle to pick. Swipe left or look away to close"
+    NEVER = MenuItem("choice:never", "Never mind")
+    CHOICE_MS = 30000  # it shows up while you may be looking elsewhere
     YES, NO = MenuItem("yes", "Yes (nod)"), MenuItem("no", "No (shake)")
     STEPS = {"open_slower": ("open_ms", 1), "open_faster": ("open_ms", -1), "pick_slower": ("pick_ms", 1), "pick_faster": ("pick_ms", -1)}
     MICS_SHOWN = 4
@@ -269,6 +308,9 @@ class RadialMenu:
         self._hover: dict[str, float] = {}
         self.picked: Optional[Rect] = None  # petal picked by the last push
         self._came_from: Optional[Rect] = None  # petal that led to this page; looking there is not looking away
+        self._choice: Optional[tuple[str, list[MenuItem], Rect]] = None  # question, options, gaze anchor
+        self._seen = False  # the choice page has been looked at
+        self.compact = replace(cfg, radius=150, petal=110, label_w=210, label_h=38, label_gap=40)
 
     @property
     def is_open(self) -> bool:
@@ -298,6 +340,8 @@ class RadialMenu:
             return [*(MenuItem(f"focus:{f}", f"{TRIGGERS[f]}: {'on' if f in self.settings.focus else 'off'}") for f in self.triggers), self.BACK]
         if self.page == "question":
             return [self.YES, self.NO]
+        if self.page == "choice" and self._choice:
+            return [*self._choice[1], self.NEVER]
         if self.page == "mic":
             shown = self._mics[self._first_mic:self._first_mic + self.MICS_SHOWN]
             items = [MenuItem(f"mic:{name}", label + (" (in use)" if name == self.settings.mic else "")) for name, label in shown]
@@ -315,6 +359,18 @@ class RadialMenu:
         """Put a yes/no question up. `then` gets True only for a yes; no and no answer are both False."""
         self._question, self._question_ms = (qid, text, then), timeout_ms or self.cfg.timeout_ms
         return self._show("question", t_ms, picked)
+
+    def choose(self, question: str, options: list[str], at: Optional[tuple[int, int]], t_ms: int) -> MenuEvent:
+        """Offer DeskDive's options around `at`, where you looked when you asked (the dot when unknown)."""
+        anchor = Rect(int(at[0]) - 12, int(at[1]) - 12, 24, 24) if at else self.anchor
+        items = [MenuItem(f"choice:{i}", o[:60], o[:60]) for i, o in enumerate(options[:5])]
+        self._choice, self._seen, self.mouse = (question[:160], items, anchor), False, False
+        return self._show("choice", t_ms)
+
+    @property
+    def choice_anchor(self) -> Optional[Rect]:
+        """The ring at the centre of the open choice page."""
+        return self._choice[2] if self.is_open and self.page == "choice" and self._choice else None
 
     def question_covers(self, area: Rect) -> bool:
         """Whether a question's petals would land on `area`, where you'd pick one just by reading on."""
@@ -357,9 +413,10 @@ class RadialMenu:
 
     def _show(self, page: str, t_ms: int, picked: Optional[Petal] = None) -> MenuEvent:
         self.page = page
+        cfg, anchor = (self.compact, self._choice[2]) if page == "choice" and self._choice else (self.cfg, self.anchor)
         self.petals = [
             Petal(item, rect, DwellTarget(f"petal:{item.id}", rect, dwell_ms=self.settings.pick_ms, pad=16), label_rect)
-            for item, rect, label_rect in layout(self.cfg, self.anchor, self.screen, self._items())
+            for item, rect, label_rect in (ring_layout if page == "choice" else layout)(cfg, anchor, self.screen, self._items())
         ]
         if picked:  # still being looked at: whatever is there now must be left before it can be picked
             for p in self.petals:
@@ -368,9 +425,10 @@ class RadialMenu:
         self._came_from = picked.rect if picked else None
         return MenuEvent("menu_open", {
             "page": page,
-            "title": self._question[1] if page == "question" and self._question else None,
+            "title": self._question[1] if page == "question" and self._question else self._choice[0] if page == "choice" and self._choice else None,
             "hint": self._hint() if self.settings.hints else None,
-            "anchor": [self.anchor.x, self.anchor.y, self.anchor.w, self.anchor.h],
+            "anchor": [anchor.x, anchor.y, anchor.w, anchor.h],
+            "ring": page == "choice",
             "petals": [{"id": p.item.id, "label": p.item.label, "rect": [p.rect.x, p.rect.y, p.rect.w, p.rect.h],
                         "label_rect": [p.label_rect.x, p.label_rect.y, p.label_rect.w, p.label_rect.h]} for p in self.petals],
         })
@@ -381,7 +439,7 @@ class RadialMenu:
         return self.HINTS.get(self.page, self.HINT)
 
     def close(self, reason: str) -> MenuEvent:
-        self.petals = []
+        self.petals, self._choice = [], None
         return MenuEvent("menu_close", {"reason": reason})
 
     def _leave_timing(self, t_ms: int, picked: Optional[Petal] = None) -> Optional[MenuEvent]:
@@ -412,6 +470,10 @@ class RadialMenu:
         i = p.item.id
         if self.page == "question":
             return self.answer(p.item is self.YES, "gaze")
+        if p.item is self.NEVER:
+            return [self.close("never_mind")]
+        if self.page == "choice":
+            return [MenuEvent("menu_select", {"id": i, "label": p.item.label, "command": p.item.command}), self.close("selected")]
         if self.page == "main" and p.item is self.SETTINGS:
             return [self._show("settings", t_ms, p)]
         if self.page == "main" and p.item is self.QUICK:
@@ -481,7 +543,8 @@ class RadialMenu:
         if not self.is_open:
             return []
         out: list[MenuEvent] = []
-        if s.t_ms - self._active_ms > (self._question_ms if self.page == "question" else self.cfg.timeout_ms):
+        limit = self._question_ms if self.page == "question" else self.CHOICE_MS if self.page == "choice" else self.cfg.timeout_ms
+        if s.t_ms - self._active_ms > limit:
             return self._leave("timeout", s.t_ms)
         for p in self.petals:
             waiting = p.target._fired
@@ -496,8 +559,12 @@ class RadialMenu:
                 self._hover[p.item.id] = progress
                 out.append(MenuEvent("menu_hover", {"id": p.item.id, "p": round(progress, 2)}))
         if s.valid and self.page != "question" and not self.mouse:  # a question can be nodded at from anywhere
-            near = self.anchor.contains(s.x, s.y, 40) or any(r.contains(s.x, s.y, 40) for p in self.petals for r in (p.rect, p.label_rect)) \
+            anchor = self.choice_anchor or self.anchor
+            near = anchor.contains(s.x, s.y, 40) or any(r.contains(s.x, s.y, 40) for p in self.petals for r in (p.rect, p.label_rect)) \
                 or (self._came_from is not None and self._came_from.contains(s.x, s.y, 40))
+            if self.page == "choice" and not self._seen:  # it came up wherever you were looking: wait until you find it
+                self._seen = near
+                return out
             if near:
                 self._away_since = None
             elif self._away_since is None:

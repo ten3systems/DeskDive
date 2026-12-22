@@ -36,7 +36,8 @@ SOCK, TALKING, TERM = T / "deskdive-perception.sock", T / "talking", T / "term.l
 (T / ".cache/ddperc").mkdir()
 (T / ".asoundrc").write_text("pcm.!default pulse\nctl.!default pulse\n")  # so PULSE_SOURCE decides for both programs
 cfg = T / "live.toml"
-cfg.write_text((Path.home() / ".config/deskdive/live.toml").read_text().replace("[memory]\nenabled = true", "[memory]\nenabled = false"))
+cfg.write_text((Path.home() / ".config/deskdive/live.toml").read_text().replace("[memory]\nenabled = true", "[memory]\nenabled = false")
+               .replace("127.0.0.1:18090", os.environ.get("VOICE_BRAIN", "127.0.0.1:18090")))  # VOICE_BRAIN: a recording proxy, to see what the planner was sent
 QUIET = dict(stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 sink = sp.check_output(["pactl", "load-module", "module-null-sink", "sink_name=ddtest", "sink_properties=device.description=ddtest"], text=True).strip()
 env = {**os.environ, "HOME": str(T), "XDG_RUNTIME_DIR": str(T), "DISPLAY": a.display, "XDG_SESSION_TYPE": "x11", "GDK_BACKEND": "x11",
@@ -98,6 +99,12 @@ def told(words):
     return any(words in e["text"] for e in events if e["type"] == "say")
 
 
+def choice_open() -> bool:
+    """Whether a choice page is on screen, by the last menu event."""
+    last = next((e for e in reversed(events) if e["type"] in ("menu_open", "menu_close")), None)
+    return bool(last and last["type"] == "menu_open" and last.get("page") == "choice")
+
+
 STEPS = [  # said, what must be true afterwards, how long to give it (a negative time: must stay true all along)
     ("Switch to the text editor.", lambda: "Mousepad" in active(), 12),
     ("Type hello world in the terminal.", lambda: "helloworld" in typed().lower(), 12),
@@ -115,6 +122,9 @@ STEPS = [  # said, what must be true afterwards, how long to give it (a negative
     ("Switch to the text editor, then scroll down.", lambda: told("Learned \"notes\" (2 steps)"), 14),
     ("Switch to the terminal.", lambda: active() == "Terminal", 12),
     ("What does the terminal window say right now?", lambda: any("hello" in e["text"].lower() for e in events if e["type"] == "say"), 25),
+    # Two ways to read it: the options come up as circles where you looked, and saying something else closes them.
+    ("Close one of the windows.", lambda: choice_open(), 30),
+    ("Never mind, leave them both open.", lambda: not choice_open() and active() in ("Terminal",) + tuple(w for w in [active()] if "Mousepad" in w), 20),
     ("Go to sleep.", asleep, 12),
     ("I was going to switch to the text editor, but never mind that now.", lambda: asleep() and active() == "Terminal", -8),
     ("So anyway, computer, switch to the text editor.", lambda: "Mousepad" in active() and asleep(), 12),

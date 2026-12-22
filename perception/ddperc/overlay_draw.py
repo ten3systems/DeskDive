@@ -33,7 +33,8 @@ class OverlayState:
     asleep: bool = False
     calib: Optional[dict] = None  # a recalibration on screen: phase, text, maybe a dot
     dwell: float = 0.0
-    title: Optional[str] = None  # the question on a yes/no page
+    title: Optional[str] = None  # the question on a yes/no or choice page
+    ring: Optional[tuple] = None  # the gaze anchor of a choice page
     petals: list[dict] = field(default_factory=list)  # {id,label,rect,label_rect,p}
     gaze: Optional[tuple[int, int, bool]] = None
     show_gaze: bool = False
@@ -61,11 +62,20 @@ class OverlayState:
         if self.calib and self.calib.get("phase") in ("cal", "check", "working"):
             return [(0, 0, *self.screen)]
         if self.petals:
-            return [tuple(p["rect"]) for p in self.petals]
+            return [tuple(p["rect"]) for p in self.petals] + ([self.ring_rect()] if self.ring else [])
         r = self.grab_rect()
         return [r] if r else []
 
+    def ring_rect(self) -> tuple[int, int, int, int]:
+        """Where a click on the ring at the centre of a choice page lands: a little larger than the ring."""
+        x, y, w, h = self.ring
+        return x - 16, y - 16, w + 32, h + 32
+
     def petal_at(self, x: float, y: float) -> Optional[str]:
+        if self.ring:
+            rx, ry, rw, rh = self.ring_rect()
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                return "choice:never"
         return next((p["id"] for p in self.petals if p["rect"][0] <= x < p["rect"][0] + p["rect"][2] and p["rect"][1] <= y < p["rect"][1] + p["rect"][3]), None)
 
     def grab_rect(self) -> Optional[tuple[int, int, int, int]]:
@@ -116,6 +126,7 @@ class OverlayState:
         elif t == "menu_open":
             self.petals = [dict(p, p=0.0) for p in ev.get("petals", [])]
             self.title, self.hint = ev.get("title"), ev.get("hint")
+            self.ring = tuple(ev["anchor"]) if ev.get("ring") and ev.get("anchor") else None
             self.note, self.said, self.age = None, None, 0.0
             if self.glow is None:
                 self.glow = Glow()
@@ -129,7 +140,7 @@ class OverlayState:
         elif t == "menu_select":
             self.flash = ev.get("label")
         elif t == "menu_close":
-            self.petals, self.title, self.hint, self.glow, self.dwell = [], None, None, None, 0.0
+            self.petals, self.title, self.hint, self.glow, self.dwell, self.ring = [], None, None, None, 0.0, None
         elif t == "targets_open":
             self.targets, self.target_on = ev.get("targets", []), None
         elif t == "targets_hover":
@@ -251,6 +262,16 @@ EASE_S = 0.16  # the menu fades and grows in; its places are fixed from the star
 def icon(ctx, item: str, x: float, y: float, r: float) -> None:
     """A line icon for a petal, in the current colour, `r` px around (x, y). A dot when there is none."""
     kind = item.split(":")[0]
+    if kind == "choice" and item[7:].isdigit():  # a choice shows its number
+        ctx.select_font_face("Sans", 0, 1)  # normal, bold
+        ctx.set_font_size(r * 1.6)
+        n = str(int(item[7:]) + 1)
+        ext = ctx.text_extents(n)
+        ctx.move_to(x - ext.width / 2 - ext.x_bearing, y - ext.height / 2 - ext.y_bearing)
+        ctx.show_text(n)
+        return
+    if item == "choice:never":
+        kind = "no"  # the same cross as No
     name = {"macro": "play", "agent": "prompt", "previous_tab": "left", "next_tab": "right", "back_page": "left", "back": "left",
             "open_slower": "minus", "pick_slower": "minus", "open_faster": "plus", "pick_faster": "plus", "recalibrate": "show_me",
             "focus": "show_me", "timing": "clock", "mic": "dictate", "display": "sun", "mode": "shield", "theme": "sun"}.get(kind, kind)
@@ -475,9 +496,19 @@ def draw(ctx, st: OverlayState, origin: tuple[int, int] = (0, 0)) -> None:
         ctx.move_to(lx + lw / 2 - ext.width / 2 - ext.x_bearing, ly + lh / 2 - ext.height / 2 - ext.y_bearing)
         ctx.show_text(label)
 
+    if st.ring and st.petals:  # where you were looking when you asked; a click closes the page
+        rx, ry, rw, rh = st.ring
+        for rgb, width in ((th["bg"], 7), (th["pick"], 3)):
+            ctx.set_source_rgba(*rgb, 0.9)
+            ctx.set_line_width(width)
+            ctx.new_sub_path()
+            ctx.arc(rx + rw / 2, ry + rh / 2, rw / 2 + 6, 0, 2 * math.pi)
+            ctx.stroke()
     if st.title and st.petals:
         ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(26)
+        if ctx.text_extents(st.title).width > 1400:  # a long question gets smaller, never off the screen
+            ctx.set_font_size(max(16.0, 26 * 1400 / ctx.text_extents(st.title).width))
         tx, ty, tw, tall = title_rect(st, ctx.text_extents(st.title).width)
         _rounded(ctx, tx, ty, tw, tall, 16)
         ctx.set_source_rgba(*th["bg"], 0.97)
@@ -578,17 +609,19 @@ def note_place(st: OverlayState) -> tuple[float, float, bool]:
 
 def title_rect(st: OverlayState, text_w: float) -> tuple[float, float, float, float]:
     """The question sits clear of the petals, towards the middle of the screen."""
-    top = min(p["rect"][1] for p in st.petals)
-    bottom = max(p["rect"][1] + p["rect"][3] for p in st.petals)
+    boxes = [r for p in st.petals for r in (p["rect"], p.get("label_rect") or p["rect"])]  # labels too: on a choice page they sit outermost
+    top = min(r[1] for r in boxes)
+    bottom = max(r[1] + r[3] for r in boxes)
     w, h = text_w + 56, 64
-    x = min(max(min(p["rect"][0] for p in st.petals), 20), st.screen[0] - w - 20)
+    x = min(max(min(r[0] for r in boxes), 20), st.screen[0] - w - 20)
     y = top - h - 24 if top - h - 24 >= 10 else bottom + 24
     return x, y, w, h
 
 
 def damage_rect(st: OverlayState) -> Optional[tuple[int, int, int, int]]:
     """Bounding box of everything drawn (to size the surface's input/region hints)."""
-    rects = [r for r in ([st.sprite] if st.sprite else []) + [tuple(p[k]) for p in st.petals for k in ("rect", "label_rect") if k in p]]
+    rects = [r for r in ([st.sprite] if st.sprite else []) + ([st.ring_rect()] if st.ring and st.petals else [])
+             + [tuple(p[k]) for p in st.petals for k in ("rect", "label_rect") if k in p]]
     if not rects:
         return None
     x0 = min(r[0] for r in rects) - 40
