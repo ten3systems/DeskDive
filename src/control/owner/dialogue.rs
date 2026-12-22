@@ -1480,6 +1480,14 @@ impl Owner {
                     self.dialogue = None;
                     self.stop_playback().await;
                 } else {
+                    if crate::hands_free() {
+                        tracing::info!(
+                            "Session {:?} -> Paused from {}:{}",
+                            self.status.state,
+                            file!(),
+                            line!()
+                        );
+                    }
                     let _ = self
                         .interrupt_with(Paused, ModelError::Cancelled.into())
                         .await;

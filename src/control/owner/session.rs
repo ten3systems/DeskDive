@@ -235,13 +235,27 @@ impl Owner {
         let _ = self.interrupt(Paused).await;
     }
 
-    pub(super) async fn interrupt(&mut self, state: SessionState) -> Result<(), ControlError> {
-        let cause = if blocked(state) {
-            ControlError::Blocked(state)
-        } else {
-            ModelError::Cancelled.into()
-        };
-        self.interrupt_with(state, cause).await
+    #[track_caller]
+    pub(super) fn interrupt(
+        &mut self,
+        state: SessionState,
+    ) -> impl std::future::Future<Output = Result<(), ControlError>> + '_ {
+        let at = std::panic::Location::caller();
+        async move {
+            if crate::hands_free()
+                && matches!(state, Paused | Terminated)
+                && self.status.state != state
+            {
+                // Rare, and otherwise untraceable afterwards: who stopped it.
+                tracing::info!("Session {:?} -> {state:?} from {at}", self.status.state);
+            }
+            let cause = if blocked(state) {
+                ControlError::Blocked(state)
+            } else {
+                ModelError::Cancelled.into()
+            };
+            self.interrupt_with(state, cause).await
+        }
     }
 
     pub(super) fn status_snapshot(&mut self) -> ControlStatus {
@@ -257,26 +271,6 @@ impl Owner {
         state: SessionState,
         cause: ControlError,
     ) -> Result<(), ControlError> {
-        if crate::hands_free() && matches!(state, Paused | Terminated) && self.status.state != state
-        {
-            // Rare, and otherwise untraceable afterwards: who stopped it.
-            let trace = std::backtrace::Backtrace::force_capture().to_string();
-            let from: Vec<_> = trace
-                .lines()
-                .filter(|l| l.contains("deskdive::") && !l.contains("interrupt"))
-                .take(4)
-                .map(|l| {
-                    l.trim()
-                        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ':')
-                        .trim()
-                })
-                .collect();
-            tracing::info!(
-                "Session {:?} -> {state:?} from {}",
-                self.status.state,
-                from.join(" < ")
-            );
-        }
         if matches!(state, Paused | Terminated | Editing) {
             self.authority.revoke();
             self.voice_grant = None;
